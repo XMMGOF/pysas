@@ -2806,7 +2806,7 @@ class _EPICPPSFile:
             os.remove(filename)
         else:
             # File exists and overwrite = False.
-            _logger.info(f'Existing file {filename} found. Will not download.')
+            _logger.info(f'Existing file found: {filename}. Will not download.')
             return
 
         # Function for downloading XMM data files.
@@ -2891,6 +2891,20 @@ class _PPSFiles:
         self.MOS2 = self._create_epic_inst('M2')
         self.PN   = self._create_epic_inst('PN')
 
+        self._core_files = []
+
+        self._core_files.extend([self.Summary_File])
+        self._core_files.extend([self.Attitude_File])
+        self._core_files.extend([self.Calind_File])
+        self._core_files.extend(self.EPIC_Event_Lists)
+        self._core_files.extend(self.EPIC_Images)
+        self._core_files.extend([self.EPIC_Source_List])
+        self._core_files.extend(self.EPIC_Light_Curves)
+        self._core_files.extend(self.RGS_Event_Lists)
+        self._core_files.extend(self.RGS_Spectra)
+
+        self._aw3_path   = os.path.join('s3://nasa-heasarc/xmm/data/rev0/',self._obsid,'PPS')
+
     @property
     def Summary_File(self):
         return self._summary_file
@@ -2928,8 +2942,16 @@ class _PPSFiles:
         return self._rgs_spectra
 
     @property
+    def Core_Files(self):
+        return self._core_files
+
+    @property
     def All_Files(self):
         return self._file_list
+
+    @property
+    def AWS_S3_Path(self):
+        return self._aw3_path
 
     def Download_All_Files(self, **kwargs):
         """
@@ -3000,18 +3022,6 @@ class _PPSFiles:
             Download repository not recognized.
         """
 
-        file_list = []
-
-        file_list.extend([self.Summary_File])
-        file_list.extend([self.Attitude_File])
-        file_list.extend([self.Calind_File])
-        file_list.extend(self.EPIC_Event_Lists)
-        file_list.extend(self.EPIC_Images)
-        file_list.extend([self.EPIC_Source_List])
-        file_list.extend(self.EPIC_Light_Curves)
-        file_list.extend(self.RGS_Event_Lists)
-        file_list.extend(self.RGS_Spectra)
-
         self.MOS1.Event_List._local = True
         self.MOS1.FITS_Image._local = True
         self.MOS1.Light_Curve._local = True
@@ -3024,7 +3034,8 @@ class _PPSFiles:
         self.PN.FITS_Image._local = True
         self.PN.Light_Curve._local = True
 
-        self.Download_Files(file_list,overwrite = overwrite,**kwargs)
+        self.Download_Files(self._core_files,overwrite = overwrite,**kwargs)
+
         return
     
     def Download_Files(self,files:str|list,overwrite:bool=False,**kwargs):
