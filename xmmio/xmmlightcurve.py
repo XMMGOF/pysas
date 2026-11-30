@@ -70,7 +70,7 @@ class XMMLightCurve:
                  gti: list | tuple = None,
                  err_dist:str = "poisson",
                  instr: str = None,
-                 **other_kw,
+                 **kwargs,
                 ):
         
         self._xunit = u.second
@@ -84,6 +84,11 @@ class XMMLightCurve:
 
         self._bin_lo = self._time[0]
         self._bin_hi = self._time[-1]
+        self._tstart = set_unit(kwargs.get('tstart', self._bin_lo), self._xunit)
+        self._tend   = set_unit(kwargs.get('tend', self._bin_hi), self._xunit)
+
+        ex_time = np.append(self.time,self.time[-1]+self.dt)
+        self._tmid = 0.5 * (ex_time[1:] + ex_time[:-1])
 
         if counts is None and rate is None:
             raise ValueError('Either a counts or rate array must be passed in.')
@@ -159,12 +164,23 @@ class XMMLightCurve:
     # --- Math & Internal Methods ---
     
     def _compute_gti_mask(self):
-        """Creates a boolean mask for time bins falling within GTIs."""
+        """
+        Creates a boolean mask for time bins falling within GTIs.
+
+        Input must be list of tuples: 
+            [(start_1, stop_1), (start_2, stop_2), ...]
+
+        NOTE: _compute_gti_mask as part of XMMLightCurve computes a mask of 
+        **time bins** in the light curve. The similar function _compute_gti_mask
+        that is part of XMMEventList computes a mask of **events** in the 
+        event list.
+        
+        """
         mask = np.zeros_like(self.time, dtype=bool)
         for sgti in self._gti:
             start, stop = sgti
             # Check if the bin center falls within the GTI
-            in_gti = (self.time >= parse_value(start,'s')) & (self.time <= parse_value(stop,'s'))
+            in_gti = (self._tmid >= parse_value(start,'s')) & (self._tmid <= parse_value(stop,'s'))
             mask |= in_gti
         return mask
 
@@ -228,7 +244,9 @@ class XMMLightCurve:
         to_cls = {'time'  : time, 
                   'dt'    : dt, 
                   'err'   : error, 
-                  'instr' : lcfits.instrument}
+                  'instr' : lcfits.instrument,
+                  'tstart': lcfits.get_keyword('TSTART', ext=1),
+                  'tstop' : lcfits.get_keyword('TSTOP', ext=1)}
         
         if counts.unit == u.count:
             to_cls['counts'] = counts
@@ -262,7 +280,6 @@ class XMMLightCurve:
         
         return XMMLightCurve(time=new_time, counts=new_counts, dt=new_dt, gti=self._gti)
 
-    # --- yt-style Plotting ---
     def plot(self,
              plot_rate=True,
              xmin=None,

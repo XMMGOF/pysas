@@ -63,6 +63,7 @@ class XMMEventList(XMMFits):
         self.light_curve = None
         self.__recalc_light_curve = True
         self._applied_filters = []
+        self._gti = None
 
     def plot(self, 
              nbins=(600,600), 
@@ -188,14 +189,18 @@ class XMMEventList(XMMFits):
         XMM-Newton typically stores GTIs in extensions starting with 'STDGTI' or 'GTI'.
         """
         # Only recalculate the light curve if there was a change.
-        if self.__recalc_light_curve:
+        if self.__recalc_light_curve or (dt != self.light_curve.dt):
             from pysas.xmmio import XMMLightCurve
             event_times = self._data[time_col]
 
             if gti is not None:
                 t_start, t_stop = gti[:, 0].min(), gti[:, 1].max()
+                self._gti = gti
             else:
                 t_start, t_stop = event_times.min(), event_times.max()
+
+            if dt == 100 and self.light_curve is not None:
+                dt = self.light_curve.dt
 
             bins = np.arange(t_start, t_stop + dt, dt)
             counts, edges = np.histogram(event_times, bins=bins)
@@ -205,7 +210,8 @@ class XMMEventList(XMMFits):
                      'counts' : counts, 
                      'dt'     : dt, 
                      'err'    : None, 
-                     'instr'  : self.instrument}
+                     'instr'  : self.instrument,
+                     'gti'    : self._gti}
 
             to_lc.update(kwargs)
 
@@ -223,9 +229,9 @@ class XMMEventList(XMMFits):
         expr_tree = self._parse_filter_string(expr)
         filt_mask = self._apply_filter_tree(expr_tree)
         filt_expr = self._rebuild_expression_string(expr_tree)
+        self._applied_filters.append(filt_expr)
 
         if apply_mask:
-            self._applied_filters.append(filt_expr)
             self._apply_mask_to_data(filt_mask)
 
         if return_mask:
@@ -316,6 +322,22 @@ class XMMEventList(XMMFits):
 
         return
 
+    def filter_on_rate(self,expression,return_mask=False,apply_mask=True):
+
+        if isinstance(expression,(int,float)):
+            expression = f'RATE <= {expression}'
+        
+        mask = self.filter_on_expression(expression,
+                                         return_mask = True,
+                                         apply_mask = False)
+        if apply_mask:
+            self._apply_mask_to_data(mask)
+
+        if return_mask:
+            return mask
+
+        return
+    
     def filter_on_gti(self,gti,return_mask=False,apply_mask=True):
 
         # Check if file
@@ -820,7 +842,7 @@ class XMMEventList(XMMFits):
         """Classifies nodes into Region, Relational, Range, or Other."""
         KEYWORDS = ['TIME', 'RAWX', 'RAWY', 'DETX', 'DETY', 'X', 'Y', 'PHA', 'PI', 'FLAG',
                     'PATTERN', 'PAT_ID', 'PAT_SEQ', 'CCDNR', 'TIME_RAW', 'ENERGY', 'GTI',
-                    'TELX', 'TELY', 'RA', 'DEC']
+                    'TELX', 'TELY', 'RA', 'DEC', 'RATE', 'COUNTS']
         OPS = {'==': operator.eq, '!=': operator.ne,
                '<=': operator.le, '>=': operator.ge,
                '<':  operator.lt, '>':  operator.gt}
@@ -952,6 +974,10 @@ class XMMEventList(XMMFits):
         keyword = node['keyword']
         op = node['operator']
         value = node['value']
+
+        if keyword == 'RATE' or keyword == 'COUNTS':
+            mask = self._filter_on_rate(node)
+            return mask
         
         mask = op(self.data[keyword],value)
 
@@ -1090,18 +1116,60 @@ class XMMEventList(XMMFits):
 
         return mask
 
+    def _filter_on_rate(self, node: dict) -> np.ndarray:
+
+        keyword = node['keyword']
+        op = node['operator']
+        value = node['value']
+
+        lc = self.create_light_curve()
+
+        if keyword == 'RATE':
+            lcmask = op(lc.rate,value)
+        elif keyword == 'COUNTS':
+            lcmask = op(lc.counts,value)
+        time   = lc.time
+        tmax   = lc._tend.value
+
+        gti = []
+        tstart = None
+        tend   = None
+        for i, elem in enumerate(lcmask):
+            if elem and not tstart:
+                tstart = time[i]
+            if not elem and tstart:
+                tend = time[i]
+            if tstart and i == (len(lcmask)-1):
+                tend = tmax
+            if tstart and tend:
+                interval = (tstart,tend)
+                gti.append(interval)
+                tstart = None
+                tend   = None
+
+        self._gti = gti
+
+        mask = self._compute_gti_mask(gti)
+
+        return mask
+    
     def _compute_gti_mask(self, gti: list) -> np.ndarray:
         """
-        Creates a boolean mask for time bins falling within GTIs.
+        Creates a boolean mask for events falling within GTIs.
 
         Input must be list of tuples: 
             [(start_1, stop_1), (start_2, stop_2), ...]
+
+        NOTE: _compute_gti_mask as part of XMMEventList computes a mask of 
+        **events** in the event list. The similar function _compute_gti_mask
+        that is part of XMMLightCurve computes a mask of **time bins** in the
+        light curve.
         
         """
         mask = np.zeros_like(self.data['TIME'], dtype=bool)
         for sgti in gti:
             start, stop = sgti
-            # Check if the bin center falls within the GTI
+            # Check if the events fall within the GTI
             in_gti = (self.data['TIME'] >= start) & (self.data['TIME'] <= stop)
             mask |= in_gti
         return mask
