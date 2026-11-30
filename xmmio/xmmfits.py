@@ -214,6 +214,12 @@ class XMMFits:
     def wcs(self):
         return self._wcs
 
+    @property
+    def file_handle(self):
+        self._xmmhdul = fits.open(self._fits_file, 
+                                          use_fsspec=True, 
+                                          fsspec_kwargs={"anon": True})
+        return self._xmmhdul
     # ---------------------------------------------------------
     # Header Methods
     # ---------------------------------------------------------

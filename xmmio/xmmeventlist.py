@@ -124,6 +124,9 @@ class XMMEventList(XMMFits):
         
         xlim = [int(xmin), int(xmax)]
         ylim = [int(ymin), int(ymax)]
+
+        if isinstance(nbins,(float,int)):
+            nbins = (int(nbins),int(nbins))
         
         # Handle binsize
         if binsize is not None:
