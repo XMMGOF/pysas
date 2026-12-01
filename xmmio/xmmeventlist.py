@@ -361,7 +361,7 @@ class XMMEventList(XMMFits):
         for sgti in gti:
             start, stop = sgti
             expression_list.append(f'(TIME in [{start}:{stop}])')
-        expression = ' && '.join(expression_list)
+        expression = ' || '.join(expression_list)
         self._applied_filters.append(expression)
 
         if apply_mask:
@@ -673,7 +673,7 @@ class XMMEventList(XMMFits):
 
         if slctexpr is not None:
             if isinstance(slctexpr,list):
-                slctexpr = ' && '.join(slctexpr)
+                slctexpr = ' && '.join(f"({x})" for x in slctexpr)
             self.data_header['SLCTEXPR'] = (slctexpr, 'Filtering expression used by pySAS')
 
         return
