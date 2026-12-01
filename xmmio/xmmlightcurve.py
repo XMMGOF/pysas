@@ -342,6 +342,16 @@ class XMMLightCurve:
             else:
                 tinst = f"XMM-Newton Light Curve"
         ax.set_title(title, fontsize=fontsize, fontweight='bold')
+        ax.set_xscale(xscale)
+        ax.set_yscale(yscale)
+        cxmin, cxmax = ax.get_xlim()
+        cymin, cymax = ax.get_ylim()
+        if xmin is None: xmin = cxmin
+        if xmax is None: xmax = cxmax
+        if ymin is None: ymin = cymin
+        if ymax is None: ymax = cymax
+        ax.set_xlim(xmin,xmax)
+        ax.set_ylim(ymin,ymax)
         
         # Tick parameters
         ax.minorticks_on()

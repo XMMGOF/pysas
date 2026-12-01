@@ -220,6 +220,7 @@ class XMMFits:
                                           use_fsspec=True, 
                                           fsspec_kwargs={"anon": True})
         return self._xmmhdul
+    
     # ---------------------------------------------------------
     # Header Methods
     # ---------------------------------------------------------
