@@ -25,6 +25,7 @@
 # Contains a class and methods for working with an XMM Light Curve.
 
 # Standard library imports
+import re, operator
 
 # Third party imports
 import matplotlib.pyplot as plt
@@ -48,6 +49,72 @@ from .xmmfits import XMMFits
 class XMMLightCurve:
     """
     A class to generate, store, and manipulate XMM-Newton X-ray light curves.
+
+    A light curve object can either be created from a light curve file or from 
+    an event list.
+
+    To create an object from a file use the class method `lcurve_from_file`.
+
+    To create an object from an event list use the function `create_light_curve` 
+    that is found in the `XMMEventList` class.
+
+    Either an array for `counts` or `rate` must be passed in. The corresponding 
+    `counts` or `rate` array will be calculated using the array passed in along 
+    with the `time` array.
+
+    Parameters
+    ----------
+    time : list | NDArray | Quantity
+        An array of time values.
+    counts : list | NDArray | Quantity, optional
+        An array of the number of counts per time bin, by default None
+    rate : list | NDArray | Quantity, optional
+        An array of the count rate per time bin, by default None
+    err : list | NDArray | Quantity, optional
+        Error for either the counts or rate arrays, by default None
+    dt : int | float | Quantity, optional
+        The size of the time bins, by default None
+    gti : list | tuple, optional
+        A Good Time Interval for the light curve, by default None
+    err_dist : str, optional
+        How the error distribution should be calculated if the error array was 
+        not passed in, by default "poisson"
+    instr : str, optional
+        Which XMM instrument the data comes from, by default None
+
+    Attributes
+    ----------
+    time : numpy.ndarray
+        The array of time values.
+    counts : numpy.ndarray
+        The array of counts per time bin.
+    rate : numpy.ndarray
+        The array of counts per second per time bin.
+    dt : float
+        The size of the time bins.
+    gti : list
+        A Good Time Interval associated with this light curve.
+    time_relative : numpy.ndarray
+        The array of time values relative to the first or start time.
+
+    Raises
+    ------
+    ValueError
+        Either a counts or rate array must be passed in.
+    ValueError
+        Time resolution (dt) must be strictly positive.
+    ValueError
+        Time and counts arrays must be the same length.
+    ValueError
+        GTIs must be a list of tuples with start and stop times.
+    KeyError
+        Count column not found in FITS file.
+    ValueError
+        Could not find times in FITS file.
+    ValueError
+        new_dt must be greater than current dt.
+    ValueError
+        new_dt must be an exact multiple of current dt.
     """
 
     ###########################################################################
@@ -72,6 +139,20 @@ class XMMLightCurve:
                  instr: str = None,
                  **kwargs,
                 ):
+        """
+        Initialisation method for creating an XMM light curve.        
+
+        Raises
+        ------
+        ValueError
+            Either a counts or rate array must be passed in.
+        ValueError
+            Time resolution (dt) must be strictly positive.
+        ValueError
+            Time and counts arrays must be the same length.
+        ValueError
+            GTIs must be a list of tuples with start and stop times.
+        """
         
         self._xunit = u.second
 
@@ -87,8 +168,8 @@ class XMMLightCurve:
         self._tstart = set_unit(kwargs.get('tstart', self._bin_lo), self._xunit)
         self._tend   = set_unit(kwargs.get('tend', self._bin_hi), self._xunit)
 
-        ex_time = np.append(self.time,self.time[-1]+self.dt)
-        self._tmid = 0.5 * (ex_time[1:] + ex_time[:-1])
+        ex_time = np.append(self._time.value,self._time[-1].value+self.dt)
+        self._tmid = set_unit(0.5 * (ex_time[1:] + ex_time[:-1]), self._xunit)
 
         if counts is None and rate is None:
             raise ValueError('Either a counts or rate array must be passed in.')
@@ -119,8 +200,8 @@ class XMMLightCurve:
 
         if gti is None:
             # Default GTI covers the whole observation
-            start = set_unit(self.time[0], self._xunit)
-            stop  = set_unit(self.time[-1], self._xunit)
+            start = set_unit(self._time[0].value, self._xunit)
+            stop  = set_unit(self._time[-1].value, self._xunit)
             gti = [(start,stop)]
         else:
             if isinstance(gti, tuple):
@@ -134,33 +215,44 @@ class XMMLightCurve:
         self._gti = gti
 
         # GTI masking computation
-        self._gti_mask = self._compute_gti_mask()
+        # self._gti_mask = self._compute_gti_mask()
         
     # --- Properties (Read-only to prevent accidental corruption) ---
     @property
     def time(self):
-        return self._time.value
-
-    @property
-    def time_relative(self):
-        return (self._time - self._bin_lo).value
+        """The array of time values."""
+        re_array = self._time[self._gti_mask]
+        return re_array.value
 
     @property
     def counts(self):
-        return self._counts.value
+        """The array of counts per time bin."""
+        re_array = self._counts[self._gti_mask]
+        return re_array.value
+
+    @property
+    def rate(self):
+        """The array of counts per second per time bin."""
+        re_array = self._rate[self._gti_mask]
+        return re_array.value
 
     @property
     def dt(self):
+        """The size of the time bins."""
         return self._dt.value
 
     @property
     def gti(self):
+        """A Good Time Interval associated with this light curve."""
         return self._gti
 
     @property
-    def rate(self):
-        return self._rate.value
-
+    def time_relative(self):
+        """The array of time values relative to the first or start time."""
+        arr = (self._time - self._bin_lo)
+        re_array = arr[self._gti_mask]
+        return re_array.value
+    
     # --- Math & Internal Methods ---
     
     def _compute_gti_mask(self):
@@ -176,34 +268,98 @@ class XMMLightCurve:
         event list.
         
         """
-        mask = np.zeros_like(self.time, dtype=bool)
+        mask = np.zeros_like(self._time.value, dtype=bool)
         for sgti in self._gti:
             start, stop = sgti
             # Check if the bin center falls within the GTI
-            in_gti = (self._tmid >= parse_value(start,'s')) & (self._tmid <= parse_value(stop,'s'))
+            in_gti = (self._tmid.value >= parse_value(start,'s')) & (self._tmid.value <= parse_value(stop,'s'))
             mask |= in_gti
         return mask
 
     def _compute_from_counts(self):
+        """
+        Computes the rate array from the counts array.
+        """
         self._rate = self._counts / self._dt
         # Add calc
         self._rate_err = None
         return
 
     def _compute_from_rate(self):
+        """
+        Computes the counts array from the rate array.
+        """
         self._counts = self._rate * self._dt
         # Add calc
         self._counts_err = None
         return
 
+    def _parse_expression(self, expression: str) -> dict:
+        """Parses a filtering expression."""
+
+        OPS = {'==': operator.eq, '!=': operator.ne,
+               '<=': operator.le, '>=': operator.ge,
+               '<':  operator.lt, '>':  operator.gt}
+        expression = expression.strip()
+        
+        # Handle parentheses
+        while expression.startswith('(') and expression.endswith(')'):
+            depth = 0; is_matched = True
+            for i, char in enumerate(expression):
+                if char in '([': depth += 1
+                elif char in ')]': depth -= 1
+                if depth == 0 and i < len(expression) - 1:
+                    is_matched = False; break
+            if is_matched: expression = expression[1:-1].strip()
+            else: break
+
+        rel_pattern = rf"^\s*(RATE|COUNTS)?\s*(==|!=|<=|>=|<|>)\s*(.+)\s*$"
+        m_rel = re.match(rel_pattern, expression, re.IGNORECASE)
+        if m_rel:
+            val = float(m_rel.group(3).strip())
+            val = int(val) if val.is_integer() else val
+            return {'keyword'  : m_rel.group(1).upper(),
+                    'operator' : OPS[m_rel.group(2)],
+                    'value'    : val,}
+        else:
+            raise ValueError(f'Filtering expression {expression} not recognized.')
+    
     @classmethod
     def lcurve_from_file(cls,
-                         fits_file,
+                         fits_file: str,
                          timecolumn='TIME',
                          countcolumn='COUNTS',
                          datahdu=1,
                          **kwargs,
                         ):
+        """
+        A class method to create a light curve object from an XMM light curve 
+        file.
+
+        Parameters
+        ----------
+        fits_file : str
+            The filename and path of the light curve file.
+        timecolumn : str, optional
+            The name of the column containing the time values, by default 'TIME'
+        countcolumn : str, optional
+            The name of the column containing the counts, by default 'COUNTS'
+        datahdu : int, optional
+            The number or name of the FITS data unit containing the light curve
+            data, by default 1
+
+        Returns
+        -------
+        XMMLightCurve
+            An XMMLightCurve object from the file.
+
+        Raises
+        ------
+        KeyError
+            Count column not found in FITS file.
+        ValueError
+            Could not find times in FITS file.
+        """
         lcfits = XMMFits(fits_file)
         data   = lcfits._data
         if datahdu != 1:
@@ -257,10 +413,27 @@ class XMMLightCurve:
 
         return cls(**to_cls)
 
-    def rebin(self, new_dt):
+    def rebin(self, new_dt: int | float):
         """
-        Rebins the light curve to a new time resolution.
-        Uses Stingray's logic: new_dt must be an integer multiple of the current dt.
+        Rebins the light curve to a new time resolution. new_dt must be an 
+        integer multiple of the current dt.
+
+        Parameters
+        ----------
+        new_dt : int | float
+            The new time bin size.
+
+        Returns
+        -------
+        XMMLightCurve
+            A new XMMLightCurve object with the new time binning.
+
+        Raises
+        ------
+        ValueError
+            new_dt must be greater than current dt.
+        ValueError
+            new_dt must be an exact multiple of current dt.
         """
         if new_dt <= self._dt:
             raise ValueError("new_dt must be greater than current dt.")
@@ -298,8 +471,45 @@ class XMMLightCurve:
              title=None,
              **kwargs,):
         """
-        Plots the lightcurve using yt's object-oriented Matplotlib philosophy.
-        Provides publication-quality styling and handles missing data.
+        Plots the lightcurve using Matplotlib.
+
+        Parameters
+        ----------
+        plot_rate : bool, optional
+            Whether to plot `counts` or `rate on the y-axis, by default True
+        xmin : int | float, optional
+            The x min limit, by default None
+        xmax : int | float, optional
+            The x max limit, by default None
+        ymin : int | float, optional
+            The y min limit, by default None
+        ymax : int | float, optional
+            The y max limit, by default None
+        xscale : str, optional
+            The scale to use on the x-axis, by default 'linear'
+        yscale : str, optional
+            The scale to use on the y-axis, by default 'linear'
+        label : str, optional
+            The label for the legend, by default None
+        fontsize : int, optional
+            The size of the font on the plot, by default 18
+        lw : float, optional
+            The plot line width, by default 1.5
+        fig : matplotlib.figure.Figure, optional
+            A matplotlib figure handle to use for the plot, by default None
+        ax : matplotlib.axes.Axes, optional
+            A matplotlib axis handle to use for the plot, by default None
+        apply_mask : bool, optional
+            Whether or not to apply a GTI mask, by default True
+        relative_time : bool, optional
+            Whether to set the values on the x-axis relative to the start time, by default False
+        title : str, optional
+            The plot title, by default None
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The matplotlib axes handle.
         """
         
         if fig is None:
@@ -312,15 +522,15 @@ class XMMLightCurve:
             ax = fig.add_subplot(111)
 
         if relative_time:
-            x = self.time_relative
+            x = self._time_relative.value
         else:
-            x = self.time
+            x = self._time.value
 
         if plot_rate:
-            y = self.rate
+            y = self._rate.value
             ylabel = f"Rate ({self._rate.unit})"
         else:
-            y = self.counts
+            y = self._counts.value
             ylabel = f"Counts ({self._counts.unit})"
         
         if apply_mask:
@@ -373,6 +583,81 @@ class XMMLightCurve:
         lc_table = Table([self._time, self._counts], names=('TIME', 'COUNTS'))
         lc_table.meta['DT'] = self._dt
         lc_table.write(filename, format='fits', overwrite=True)
+
+    def filter_light_curve(self, filter: int|float|str, y_array: str = 'RATE'):
+        """
+        Filters the light curve and creates a good time interval (GTI) based on 
+        the filtering. If a number is passed in for the filter, it applies a 
+        less than or equal to (<=) operator. Alternatively a filtering 
+        expression can be passed in if a different operator (i.e. >, ==, !=) 
+        is needed.
+
+        Parameters
+        ----------
+        filter : int | float | str
+            Value or expression.
+        y_array : str, optional
+            Which y array to use for filtering, 'RATE' or 'COUNTS', 
+            by default 'RATE'.
+
+        Examples
+        ----------
+        This creates a GTI where all RATE values are less than 8.5.
+        >>>lc.filter_light_curve(8.5)
+
+        This creates a GTI where all COUNTS values are less than 24.
+        >>>lc.filter_light_curve(24,y_array='COUNTS')
+
+        This creates a GTI where all RATE values are greater than or equal to 4.
+        >>>lc.filter_light_curve('RATE >= 4')
+
+        This creates a GTI where all COUNTS values are less than 18.
+        >>>lc.filter_light_curve('COUNTS < 18')
+
+        This creates a GTI where all RATE values are greater than 7.6.
+        >>>lc.filter_light_curve('> 7.6')
+
+        This creates a GTI where all RATE values are less than 7.6.
+        >>>lc.filter_light_curve('< 7.6')
+        """
+
+        if isinstance(filter,(int,float)):
+            filter = f'RATE <= {filter}'
+
+        node = self._parse_expression(filter)
+
+        keyword = node['keyword']
+        op = node['operator']
+        value = node['value']
+
+        if keyword == 'RATE':
+            mask = op(self.rate,value)
+        else:
+            mask = op(self.counts,value)
+        
+        time   = lc.time
+        tmax   = lc._tend.value
+
+        gti = []
+        tstart = None
+        tend   = None
+        for i, elem in enumerate(lcmask):
+            if elem and not tstart:
+                tstart = time[i]
+            if not elem and tstart:
+                tend = time[i]
+            if tstart and i == (len(lcmask)-1):
+                tend = tmax
+            if tstart and tend:
+                interval = (tstart,tend)
+                gti.append(interval)
+                tstart = None
+                tend   = None
+
+        self._gti = gti
+        self._gti_mask = self._compute_gti_mask()
+
+
 
 
 

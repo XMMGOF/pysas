@@ -69,6 +69,9 @@ class _Base:
                              output_to_file     = output_to_file)
         self._set_data_dir(data_dir)
         self._set_data_sub_dirs()
+        self._files = {}
+        self._PPS_file_list = []
+        self._set_obsid()
 
         # This simplifies discovery of several common PPS files.
         # Reasoning: While these files can be found using 
@@ -97,6 +100,97 @@ class _Base:
 
         _logger.debug('PPS product dicts loaded.')
 
+    def _set_obsid(self):
+        """
+        --Not intended to be used by the end user. Internal use only.--
+
+        Basic method for setting the environment variables for a single 'ObsID'.
+        Checks for the existence of directories (data_dir, obs_dir, odf/pps, work).
+        If critical directories are missing, it stops and returns.
+        Sets up links to ccf.cif, SUM.SAS files, and event lists.
+        """
+        _logger.debug('Entered _set_obsid')
+
+        # ---------------------------------------------------------
+        # Validate Directories
+        # ---------------------------------------------------------
+        if not os.path.exists(self._obs_dir):
+            _logger.info(f'obs_dir not found at {self._obs_dir}. User must download data!')
+            if 'SAS_ODF' in os.environ:
+                _logger.debug('Clearing previously set environment variable "SAS_ODF".')
+                del os.environ['SAS_ODF']
+            if 'SAS_CCF' in os.environ:
+                _logger.debug('Clearing previously set environment variable "SAS_CCF".')
+                del os.environ['SAS_CCF']
+            _logger.debug('Exiting _set_obsid, obs_dir does not exist.')
+            return
+
+        has_odf  = os.path.exists(self._odf_dir)
+        has_pps  = os.path.exists(self._pps_dir)
+        has_work = os.path.exists(self._work_dir)
+
+        if not (has_odf or has_pps):
+            _logger.info('Neither ODF nor PPS directories found! User must download data!')
+            if 'SAS_ODF' in os.environ:
+                _logger.debug('Clearing previously set environment variable "SAS_ODF".')
+                del os.environ['SAS_ODF']
+            if 'SAS_CCF' in os.environ:
+                _logger.debug('Clearing previously set environment variable "SAS_CCF".')
+                del os.environ['SAS_CCF']
+            _logger.debug('Exiting _set_obsid, neither odf_dir nor pps_dir directories exist.')
+            return
+            
+        if not has_work:
+            _logger.info(f'Work directory not found. Will be created later.')
+        
+        # ---------------------------------------------------------
+        # Populate File Lists and Initial SAS_ODF
+        # ---------------------------------------------------------
+        if has_odf:
+            _logger.info(f'odf_dir found at {self._odf_dir}.')
+            os.environ['SAS_ODF'] = self._odf_dir
+            self._files['ODF'] = self._get_list_of_ODF_files()
+            
+        if has_pps:
+            _logger.info(f'pps_dir found at {self._pps_dir}.')
+            self._files['PPS'] = self._get_list_of_PPS_files()
+
+        if has_work:
+            _logger.info(f'work_dir found at {self._work_dir}.')
+            self._files['work'] = self._get_list_of_work_files()
+
+        # ---------------------------------------------------------
+        # Search for Calibration and Summary Files
+        # ---------------------------------------------------------
+        _logger.info(f'Searching {self._obs_dir} for ccf.cif and *SUM.SAS files...')
+
+        # Find and set CCF
+        self._get_cal_ind()
+        if self._files.get('sas_ccf'):
+            os.environ['SAS_CCF'] = self._files['sas_ccf']
+            _logger.info(f"SAS_CCF = {self._files['sas_ccf']}")
+
+        # Find and set SUM.SAS (Overwrites SAS_ODF if found)
+        if self._get_SUM_SAS():
+            os.environ['SAS_ODF'] = self._files['sas_odf']
+            _logger.info(f"SAS_ODF = {self._files['sas_odf']}")
+
+        # ---------------------------------------------------------
+        # Check for Event Lists and Spectra
+        # ---------------------------------------------------------
+        self._find_event_list_files(print_output=self._output_to_terminal)
+        self._find_rgs_spectra_files(print_output=self._output_to_terminal)
+
+        # ---------------------------------------------------------
+        # Finalize
+        # ---------------------------------------------------------
+        if has_work:
+            os.chdir(self._work_dir)
+            _logger.info(f'Changed to work_dir: {self._work_dir}')
+        _logger.debug('Exiting _set_obsid, success!')
+
+        return
+    
     @property
     def obsid(self):
         """The 10 digit Observation ID."""
@@ -134,6 +228,312 @@ class _Base:
         """
         return self._work_dir
 
+    def get_PPS_product_filenames(self,
+                                  pattern_dict: dict, 
+                                  list_of_files: list | None = None):
+        """
+        Returns a list of PPS filenames based on a filename pattern dictionary.
+
+        The dictionary passed in must have the keys:
+
+            'Source' : Data source identifier (DD)
+
+            'Product': Product filename field (TTTTTT)
+
+            'Format' : File format or extension (FFF)
+
+        This follows the general format for PPS file names:
+
+            POOOOOOOOOODDUEEETTTTTTSXXX.FFF
+
+        Parameters
+        ----------
+        pattern_dict : dict
+            PPS product type pattern dictionary.
+        list_of_files : list | None, optional
+            List of files to search, by default will use self._files['PPS'].
+
+        Returns
+        -------
+        list
+            List of PPS files matching the product type pattern dictionary.
+        """
+
+        source  = pattern_dict['Source']
+        product = pattern_dict['Product']
+        format  = pattern_dict['Format']
+
+        pattern = f'.*{source}.*{product}.*{format}'
+
+        files = self.get_PPS_filenames_with_pattern(pattern, list_of_files=list_of_files)
+
+        return files
+
+    def get_PPS_filenames_with_pattern(self, 
+                                       pattern: str, 
+                                       list_of_files: list | None = None):
+        """
+        Returns a list of PPS filenames based on the regular expression pattern 
+        passed in.
+
+        Parameters
+        ----------
+        pattern : str
+            A string with a regular expression (re) pattern. The pattern must 
+            use proper 're' operators for the 're' python package.
+        list_of_files : list | None, optional
+            A list of filenames to search, by default will use 
+            self._files['PPS'].
+
+        Returns
+        -------
+        list
+            List of files matching the pattern passed in.
+        """
+
+        _logger.debug(f'Searching PPS files for pattern: {pattern}')
+
+        # -------------------------------------------------------------
+        # Priority: List of files passed in -> Stored PPS list of files
+        # -------------------------------------------------------------
+        files_to_search = list_of_files or self._PPS_file_list
+
+        # -------------------------------------------------------------
+        # Fallback: Get the list of all PPS files
+        # -------------------------------------------------------------
+        if not files_to_search:
+            # Store the list of PPS filenames
+            self._PPS_file_list = self._get_list_of_PPS_files()
+            files_to_search     = self._PPS_file_list
+
+        files = []
+        for filename in files_to_search:
+            if re.search(pattern,filename):
+                files.append(filename)
+
+        _logger.debug(f'Number of files found: {len(files)}')
+        
+        return files
+    
+    def _get_all_PPS_filenames(self):
+        """
+        This returns a list of all possible PPS filenames, regardless of
+        whether or not the PPS files have already been downloaded.
+
+        Returns
+        -------
+        list
+            List of all PPS files for the Obs ID.
+        """
+        reqs = requests.get(f'https://heasarc.gsfc.nasa.gov/FTP/xmm/data/rev0/{self._obsid}/PPS/')
+        soup = BeautifulSoup(reqs.text, 'html.parser')
+
+        self._PPS_file_list = []
+        for link in soup.find_all('a'):
+            file = link.get('href')
+            if file[0] == 'P':
+                self._PPS_file_list.append(file)
+
+        _logger.debug(f'{len(self._PPS_file_list)} files found.')
+
+        return
+    
+    def _find_event_list_files(self, print_output: bool = True):
+        """
+        Checks the observation directory (obs_dir) for basic unfiltered 
+        event list files created by 'epproc', 'emproc', 'epchain', 
+        'emchain', and 'rgsproc'.
+
+        Adds them to 'files' dictrionary with the keys:
+
+            'PNevt_list'
+            'M1evt_list'
+            'M2evt_list'
+            'R1evt_list'
+            'R2evt_list'
+
+        Parameters
+        ----------
+        print_output : bool, optional
+            Print list of files found, by default True
+        """
+        
+        _logger.debug('Entering _find_event_list_files')
+
+        file_keys = ['PNevt_list','M1evt_list','M2evt_list','R1evt_list','R2evt_list']
+        inst_list = ['EPN','EMOS1','EMOS2','RGS1','RGS2']
+        for key in file_keys: self._files[key] = []
+
+        event_lists = glob.glob(self._obs_dir+'/**/*Evts.ds', recursive=True) + \
+                      glob.glob(self._obs_dir+'/**/*EVLI*', recursive=True)   + \
+                      glob.glob(self._obs_dir+'/**/*EVENLI*', recursive=True)
+
+        for filename in event_lists:
+            file = os.path.abspath(filename)
+            if re.search('(.*EPN.*Evts.ds$|.*PN.*EVLI.*.(FIT|FTZ)$)',file):
+                self._files['PNevt_list'].append(file)
+                _logger.debug(f'EPN event list found: {file}')
+
+            if re.search('(.*EMOS1.*Evts.ds$|.*M1.*EVLI.*.(FIT|FTZ)$)',file):
+                self._files['M1evt_list'].append(file)
+                _logger.debug(f'EMOS1 event list found: {file}')
+
+            if re.search('(.*EMOS2.*Evts.ds$|.*M2.*EVLI.*.(FIT|FTZ)$)',file):
+                self._files['M2evt_list'].append(file)
+                _logger.debug(f'EMOS2 event list found: {file}')
+
+            if re.search('.*R1.*EVENLI.*.(FIT|FTZ)$',filename):
+                self._files['R1evt_list'].append(file)
+                _logger.debug(f'RGS1 event list found: {file}')
+
+            if re.search('.*R2.*EVENLI.*.(FIT|FTZ)$',filename):
+                self._files['R2evt_list'].append(file)
+                _logger.debug(f'RGS1 event list found: {file}')
+
+        for i, key in enumerate(file_keys):
+            if len(self._files[key]) > 0:
+                self._files[key].sort()
+                if print_output:
+                    print(" > {0} {1} event list(s) found.\n".format(len(self._files[key]),inst_list[i]))
+                    for x in self._files[key]:
+                        print("    " + x + "\n")
+            else:
+                _logger.debug(f'No event lists for {inst_list[i]} found.')
+
+        
+        _logger.debug('Exiting _find_event_list_files')
+        return
+    
+    def _find_rgs_spectra_files(self, print_output: bool = True):
+        """
+        Check for RGS spectra files created by rgsproc. Adds them to 
+        'files' dictrionary with the keys:
+
+            'R1SPEC'
+            'R2SPEC'
+
+        Parameters
+        ----------
+        print_output : bool, optional
+            Print list of files found, by default True
+        """
+        _logger.debug('Entering _find_rgs_spectra_files')
+
+        file_keys = ['R1spectra','R2spectra']
+        inst_list = ['RGS1','RGS2']
+        for key in file_keys: self._files[key] = []
+
+        spectra = glob.glob(self._obs_dir+'/**/*RSPEC*', recursive=True)
+
+        for filename in spectra:
+            file = os.path.abspath(filename)
+            if re.search('.*R1.*RSPEC.*.(FIT|FTZ)$',file):
+                self._files['R1spectra'].append(file)
+                _logger.debug(f'RGS1 spectrum found: {file}')
+
+            if re.search('.*R2.*RSPEC.*.(FIT|FTZ)$',file):
+                self._files['R2spectra'].append(file)
+                _logger.debug(f'RGS2 spectrum found: {file}')
+
+        for i, key in enumerate(file_keys):
+            if len(self._files[key]) > 0:
+                self._files[key].sort()
+                if print_output:
+                    print(" > {0} {1} spectra found.\n".format(len(self._files[key]),inst_list[i]))
+                    for x in self._files[key]:
+                        print("    " + x + "\n")
+            else:
+                _logger.debug(f'No RGS spectra for {inst_list[i]} found.')
+
+        _logger.debug('Exiting _find_rgs_spectra_files')
+        return
+    
+    def _get_cal_ind(self):
+        """
+        Checks for the calibration index file (ccf.cif). If it exists, 
+        inserts file name in 'files' dict.
+
+        Returns
+        -------
+        str
+            Filename and path of the calibration index file.
+        """
+        _logger.debug('Entering _get_cal_ind')
+
+        # Looking for calibration index file (ccf.cif or CALIND).
+        self._files['sas_ccf'] = None
+        _logger.info(f'Searching for ccf.cif.')
+        ccfcif_list = glob.glob(self._obs_dir+'/**/*ccf.cif', recursive=True)
+        if len(ccfcif_list) > 0:
+            _logger.info(f'Found ccf.cif file in {ccfcif_list[0]}.')
+            self._files['sas_ccf'] = ccfcif_list[0]
+        else:
+            _logger.debug('No ccf.cif file found. Searching for CALIND file.')
+            calind_list = glob.glob(self._obs_dir+'/**/*OBX*CALIND*.FTZ', recursive=True)
+            if len(calind_list) > 0:
+                _logger.info(f'Found CALIND file in {calind_list[0]}.')
+                self._files['sas_ccf'] = calind_list[0]
+            else:
+                _logger.info('Neither ccf.cif nor CALIND files found!')
+
+        _logger.debug('Exiting _get_cal_ind')
+        return self._files['sas_ccf']
+    
+    def _get_SUM_SAS(self,user_defined_file: str = None) -> bool:
+        """
+        Checks for the SUM.SAS file.
+
+        Parameters
+        ----------
+        user_defined_file : str, optional
+            Filename and path of the SUM.SAS file, checks if it is valid. 
+            By default it will search the obs_dir for the SUM.SAS file.
+
+        Returns
+        -------
+        bool
+            Returns True if the SUM.SAS file is found.
+        """
+        _logger.debug('Entering _get_SUM_SAS')
+
+        if user_defined_file is not None:
+            _logger.info(f'Checking file path given by user: {user_defined_file}')
+            if os.path.exists(user_defined_file):
+                self._files['sas_odf'] = user_defined_file
+                _logger.info('{0} is present'.format(self._files['sas_odf']))
+            else:
+                _logger.error('User provided file does not exist!')
+                _logger.error(f'File provided by user: {user_defined_file}')
+                return False
+        else:
+            _logger.debug('Searching for *SUM.SAS file.')
+            sum_sas_file = glob.glob(self._obs_dir+'/**/*SUM.SAS', recursive=True)
+            if sum_sas_file:
+                self._files['sas_odf'] = sum_sas_file[0]
+                _logger.info('{0} is present'.format(self._files['sas_odf']))
+            else:
+                _logger.info('*SUM.SAS file not found.')
+                return False
+        
+        # Check that the SUM.SAS file PATH keyword points to a real ODF directory
+        with open(self._files['sas_odf']) as inf:
+            lines = inf.readlines()
+            for line in lines:
+                if 'PATH' in line:
+                    key, path = line.split()
+                    if not os.path.exists(path):
+                        _logger.error(f'Summary file PATH {path} does not exist. Rerun basic_setup with overwrite=True.')
+                        print(f'\nSummary file PATH {path} does not exist. \n\n>>>>Rerun basic_setup with overwrite=True.')
+                        return False
+                    MANIFEST = glob.glob(os.path.join(path, 'MANIFEST*'))
+                    if len(MANIFEST) == 0:
+                        _logger.error(f'Missing MANIFEST file in {path}. Missing ODF components? Rerun basic_setup with overwrite=True.')
+                        print(f'\nMissing MANIFEST file in {path}. Missing ODF components? \n\n>>>>Rerun basic_setup with overwrite=True.')
+                        return False
+
+        _logger.debug('Exiting _get_SUM_SAS')
+        return True
+    
     def _set_data_dir(self, data_dir = None):
         """
         Sets the data_dir using the following hierarchy:
@@ -337,91 +737,10 @@ class ObsID(_Base):
                          output_to_file     = output_to_file)
 
         _logger.info(f'Creating ObsID instance for Obs ID: {obsid}.')
-        self._files = {}
-        self._set_obsid()
 
         self.parse_PPS_dir()
 
         _logger.debug('Finished with ObsID.__init__')
-
-    def _set_obsid(self):
-        """
-        --Not intended to be used by the end user. Internal use only.--
-
-        Basic method for setting the environment variables for a single 'ObsID'.
-        Checks for the existence of directories (data_dir, obs_dir, odf/pps, work).
-        If critical directories are missing, it stops and returns.
-        Sets up links to ccf.cif, SUM.SAS files, and event lists.
-        """
-        _logger.debug('Entered _set_obsid')
-
-        # ---------------------------------------------------------
-        # Validate Directories
-        # ---------------------------------------------------------
-        if not os.path.exists(self._obs_dir):
-            _logger.info(f'obs_dir not found at {self._obs_dir}. User must download data!')
-            _logger.debug('Exiting _set_obsid, obs_dir does not exist.')
-            return
-
-        has_odf  = os.path.exists(self._odf_dir)
-        has_pps  = os.path.exists(self._pps_dir)
-        has_work = os.path.exists(self._work_dir)
-
-        if not (has_odf or has_pps):
-            _logger.info('Neither ODF nor PPS directories found! User must download data!')
-            _logger.debug('Exiting _set_obsid, neither odf_dir nor pps_dir directories exist.')
-            return
-            
-        if not has_work:
-            _logger.info(f'Work directory not found. Will be created later.')
-        
-        # ---------------------------------------------------------
-        # Populate File Lists and Initial SAS_ODF
-        # ---------------------------------------------------------
-        if has_odf:
-            _logger.info(f'odf_dir found at {self._odf_dir}.')
-            os.environ['SAS_ODF'] = self._odf_dir
-            self._files['ODF'] = self._get_list_of_ODF_files()
-            
-        if has_pps:
-            _logger.info(f'pps_dir found at {self._pps_dir}.')
-            self._files['PPS'] = self._get_list_of_PPS_files()
-
-        if has_work:
-            _logger.info(f'work_dir found at {self._work_dir}.')
-            self._files['work'] = self._get_list_of_work_files()
-
-        # ---------------------------------------------------------
-        # Search for Calibration and Summary Files
-        # ---------------------------------------------------------
-        _logger.info(f'Searching {self._obs_dir} for ccf.cif and *SUM.SAS files...')
-
-        # Find and set CCF
-        self.get_cal_ind()
-        if self._files.get('sas_ccf'):
-            os.environ['SAS_CCF'] = self._files['sas_ccf']
-            _logger.info(f"SAS_CCF = {self._files['sas_ccf']}")
-
-        # Find and set SUM.SAS (Overwrites SAS_ODF if found)
-        if self.get_SUM_SAS():
-            os.environ['SAS_ODF'] = self._files['sas_odf']
-            _logger.info(f"SAS_ODF = {self._files['sas_odf']}")
-
-        # ---------------------------------------------------------
-        # Check for Event Lists and Spectra
-        # ---------------------------------------------------------
-        self.find_event_list_files(print_output=self._output_to_terminal)
-        self.find_rgs_spectra_files(print_output=self._output_to_terminal)
-
-        # ---------------------------------------------------------
-        # Finalize
-        # ---------------------------------------------------------
-        if has_work:
-            os.chdir(self._work_dir)
-            _logger.info(f'Changed to work_dir: {self._work_dir}')
-        _logger.debug('Exiting _set_obsid, success!')
-
-        return
 
     @property
     def files(self):
@@ -516,6 +835,7 @@ class ObsID(_Base):
         # Set data_dir and sub dirs
         self._set_data_dir(data_dir)
         self._set_data_sub_dirs(create=True)
+        self._set_obsid()
 
         # Deal with the rest of the inputs.
         self.repo = self._set_repo(repo)
@@ -740,8 +1060,8 @@ class ObsID(_Base):
 
             # Looking for ccf.cif file.
             if self._files['sas_ccf'] is None:
-                # get_cal_ind should set self._files['sas_ccf'] if file is found.
-                _ = self.get_cal_ind()
+                # _get_cal_ind should set self._files['sas_ccf'] if file is found.
+                _ = self._get_cal_ind()
                 # Will only accept locally generated calibration files. 
                 # No PPS CALIND file accepted.
                 if (self._files['sas_ccf'] is not None and 
@@ -764,11 +1084,11 @@ class ObsID(_Base):
             
             # Looking for *SUM.SAS file.
             if self._files['sas_odf'] is None:
-                SUM_exists = self.get_SUM_SAS()                    
+                SUM_exists = self._get_SUM_SAS()                    
             else:
                 # Check if *SUM.SAS file path given by user exists.
                 try:
-                    SUM_exists = self.get_SUM_SAS(user_defined_file = 
+                    SUM_exists = self._get_SUM_SAS(user_defined_file = 
                                                   self._files['sas_odf'])
                     if SUM_exists:
                         _logger.info('{0} is '\
@@ -1481,201 +1801,20 @@ class ObsID(_Base):
 
         return ax
  
-    def find_event_list_files(self, print_output: bool = True):
+    def get_all_PPS_filenames(self):
         """
-        Checks the observation directory (obs_dir) for basic unfiltered 
-        event list files created by 'epproc', 'emproc', 'epchain', 
-        'emchain', and 'rgsproc'.
-
-        Adds them to 'files' dictrionary with the keys:
-
-            'PNevt_list'
-            'M1evt_list'
-            'M2evt_list'
-            'R1evt_list'
-            'R2evt_list'
-
-        Parameters
-        ----------
-        print_output : bool, optional
-            Print list of files found, by default True
-        """
-        
-        _logger.debug('Entering find_event_list_files')
-
-        file_keys = ['PNevt_list','M1evt_list','M2evt_list','R1evt_list','R2evt_list']
-        inst_list = ['EPN','EMOS1','EMOS2','RGS1','RGS2']
-        for key in file_keys: self._files[key] = []
-
-        event_lists = glob.glob(self._obs_dir+'/**/*Evts.ds', recursive=True) + \
-                      glob.glob(self._obs_dir+'/**/*EVLI*', recursive=True)   + \
-                      glob.glob(self._obs_dir+'/**/*EVENLI*', recursive=True)
-
-        for filename in event_lists:
-            file = os.path.abspath(filename)
-            if re.search('(.*EPN.*Evts.ds$|.*PN.*EVLI.*.(FIT|FTZ)$)',file):
-                self._files['PNevt_list'].append(file)
-                _logger.debug(f'EPN event list found: {file}')
-
-            if re.search('(.*EMOS1.*Evts.ds$|.*M1.*EVLI.*.(FIT|FTZ)$)',file):
-                self._files['M1evt_list'].append(file)
-                _logger.debug(f'EMOS1 event list found: {file}')
-
-            if re.search('(.*EMOS2.*Evts.ds$|.*M2.*EVLI.*.(FIT|FTZ)$)',file):
-                self._files['M2evt_list'].append(file)
-                _logger.debug(f'EMOS2 event list found: {file}')
-
-            if re.search('.*R1.*EVENLI.*.(FIT|FTZ)$',filename):
-                self._files['R1evt_list'].append(file)
-                _logger.debug(f'RGS1 event list found: {file}')
-
-            if re.search('.*R2.*EVENLI.*.(FIT|FTZ)$',filename):
-                self._files['R2evt_list'].append(file)
-                _logger.debug(f'RGS1 event list found: {file}')
-
-        for i, key in enumerate(file_keys):
-            if len(self._files[key]) > 0:
-                self._files[key].sort()
-                if print_output:
-                    print(" > {0} {1} event list(s) found.\n".format(len(self._files[key]),inst_list[i]))
-                    for x in self._files[key]:
-                        print("    " + x + "\n")
-            else:
-                _logger.debug(f'No event lists for {inst_list[i]} found.')
-
-        
-        _logger.debug('Exiting find_event_list_files')
-        return
-    
-    def find_rgs_spectra_files(self, print_output: bool = True):
-        """
-        Check for RGS spectra files created by rgsproc. Adds them to 
-        'files' dictrionary with the keys:
-
-            'R1SPEC'
-            'R2SPEC'
-
-        Parameters
-        ----------
-        print_output : bool, optional
-            Print list of files found, by default True
-        """
-        _logger.debug('Entering find_rgs_spectra_files')
-
-        file_keys = ['R1spectra','R2spectra']
-        inst_list = ['RGS1','RGS2']
-        for key in file_keys: self._files[key] = []
-
-        spectra = glob.glob(self._obs_dir+'/**/*RSPEC*', recursive=True)
-
-        for filename in spectra:
-            file = os.path.abspath(filename)
-            if re.search('.*R1.*RSPEC.*.(FIT|FTZ)$',file):
-                self._files['R1spectra'].append(file)
-                _logger.debug(f'RGS1 spectrum found: {file}')
-
-            if re.search('.*R2.*RSPEC.*.(FIT|FTZ)$',file):
-                self._files['R2spectra'].append(file)
-                _logger.debug(f'RGS2 spectrum found: {file}')
-
-        for i, key in enumerate(file_keys):
-            if len(self._files[key]) > 0:
-                self._files[key].sort()
-                if print_output:
-                    print(" > {0} {1} spectra found.\n".format(len(self._files[key]),inst_list[i]))
-                    for x in self._files[key]:
-                        print("    " + x + "\n")
-            else:
-                _logger.debug(f'No RGS spectra for {inst_list[i]} found.')
-
-        _logger.debug('Exiting find_rgs_spectra_files')
-        return
-    
-    def get_cal_ind(self):
-        """
-        Checks for the calibration index file (ccf.cif). If it exists, 
-        inserts file name in 'files' dict.
+        This returns a list of all possible PPS filenames, regardless of
+        whether or not the PPS files have already been downloaded.
 
         Returns
         -------
-        str
-            Filename and path of the calibration index file.
+        list
+            List of all PPS files for the Obs ID.
         """
-        _logger.debug('Entering get_cal_ind')
 
-        # Looking for calibration index file (ccf.cif or CALIND).
-        self._files['sas_ccf'] = None
-        _logger.info(f'Searching for ccf.cif.')
-        ccfcif_list = glob.glob(self._obs_dir+'/**/*ccf.cif', recursive=True)
-        if len(ccfcif_list) > 0:
-            _logger.info(f'Found ccf.cif file in {ccfcif_list[0]}.')
-            self._files['sas_ccf'] = ccfcif_list[0]
-        else:
-            _logger.debug('No ccf.cif file found. Searching for CALIND file.')
-            calind_list = glob.glob(self._obs_dir+'/**/*OBX*CALIND*.FTZ', recursive=True)
-            if len(calind_list) > 0:
-                _logger.info(f'Found CALIND file in {calind_list[0]}.')
-                self._files['sas_ccf'] = calind_list[0]
-            else:
-                _logger.info('Neither ccf.cif nor CALIND files found!')
+        self._get_all_PPS_filenames()
 
-        _logger.debug('Exiting get_cal_ind')
-        return self._files['sas_ccf']
-    
-    def get_SUM_SAS(self,user_defined_file: str = None) -> bool:
-        """
-        Checks for the SUM.SAS file.
-
-        Parameters
-        ----------
-        user_defined_file : str, optional
-            Filename and path of the SUM.SAS file, checks if it is valid. 
-            By default it will search the obs_dir for the SUM.SAS file.
-
-        Returns
-        -------
-        bool
-            Returns True if the SUM.SAS file is found.
-        """
-        _logger.debug('Entering get_SUM_SAS')
-
-        if user_defined_file is not None:
-            _logger.info(f'Checking file path given by user: {user_defined_file}')
-            if os.path.exists(user_defined_file):
-                self._files['sas_odf'] = user_defined_file
-                _logger.info('{0} is present'.format(self._files['sas_odf']))
-            else:
-                _logger.error('User provided file does not exist!')
-                _logger.error(f'File provided by user: {user_defined_file}')
-                return False
-        else:
-            _logger.debug('Searching for *SUM.SAS file.')
-            sum_sas_file = glob.glob(self._obs_dir+'/**/*SUM.SAS', recursive=True)
-            if sum_sas_file:
-                self._files['sas_odf'] = sum_sas_file[0]
-                _logger.info('{0} is present'.format(self._files['sas_odf']))
-            else:
-                _logger.info('*SUM.SAS file not found.')
-                return False
-        
-        # Check that the SUM.SAS file PATH keyword points to a real ODF directory
-        with open(self._files['sas_odf']) as inf:
-            lines = inf.readlines()
-            for line in lines:
-                if 'PATH' in line:
-                    key, path = line.split()
-                    if not os.path.exists(path):
-                        _logger.error(f'Summary file PATH {path} does not exist. Rerun basic_setup with overwrite=True.')
-                        print(f'\nSummary file PATH {path} does not exist. \n\n>>>>Rerun basic_setup with overwrite=True.')
-                        return False
-                    MANIFEST = glob.glob(os.path.join(path, 'MANIFEST*'))
-                    if len(MANIFEST) == 0:
-                        _logger.error(f'Missing MANIFEST file in {path}. Missing ODF components? Rerun basic_setup with overwrite=True.')
-                        print(f'\nMissing MANIFEST file in {path}. Missing ODF components? \n\n>>>>Rerun basic_setup with overwrite=True.')
-                        return False
-
-        _logger.debug('Exiting get_SUM_SAS')
-        return True
+        return self._PPS_file_list
     
     def parse_PPS_dir(self):
         """
@@ -1701,7 +1840,7 @@ class ObsID(_Base):
 
         # If the file is not present then the value is set to 'None'
         # Main Summary File
-        summary_file = self.return_file_list_on_pattern(self._file_patterns['main_summary'])
+        summary_file = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])
         if summary_file:
             self.summary_file = summary_file[0]
             _logger.info(f'Observation summary file found.')
@@ -1733,7 +1872,7 @@ class ObsID(_Base):
             _logger.info('No calibration index (CALIND) file found in PPS directory.')
 
         # EPIC Event Lists
-        self.EPIC_event_lists = self.return_file_list_on_pattern(self._file_patterns['EPIC_event_lists'])
+        self.EPIC_event_lists = self.get_PPS_filenames_with_pattern(self._file_patterns['EPIC_event_lists'])
         if self.EPIC_event_lists:
             self.EPIC_event_lists.sort()
             _logger.info(f'EPIC event lists found.')
@@ -1743,7 +1882,7 @@ class ObsID(_Base):
             _logger.info('No EPIC event lists found in PPS directory.')
 
         # EPIC Images
-        self.EPIC_images = self.return_file_list_on_pattern(self._file_patterns['EPIC_images'])
+        self.EPIC_images = self.get_PPS_filenames_with_pattern(self._file_patterns['EPIC_images'])
         if self.EPIC_images:
             self.EPIC_images.sort()
             _logger.info(f'EPIC FITS images found.')
@@ -1763,7 +1902,7 @@ class ObsID(_Base):
             _logger.info('No EPIC source list found in PPS directory.')
 
         # RGS Event Lists
-        self.RGS_event_lists = self.return_file_list_on_pattern(self._file_patterns['RGS_event_lists'])
+        self.RGS_event_lists = self.get_PPS_filenames_with_pattern(self._file_patterns['RGS_event_lists'])
         if self.RGS_event_lists:
             self.RGS_event_lists.sort()
             _logger.info(f'RGS event lists found.')
@@ -1773,7 +1912,7 @@ class ObsID(_Base):
             _logger.info('No RGS event lists found in PPS directory.')
 
         # RGS Spectra
-        self.RGS_spectra = self.return_file_list_on_pattern(self._file_patterns['RGS_spectra'])
+        self.RGS_spectra = self.get_PPS_filenames_with_pattern(self._file_patterns['RGS_spectra'])
         if self.RGS_spectra:
             self.RGS_spectra.sort()
             _logger.info(f'RGS spectra found.')
@@ -1784,43 +1923,6 @@ class ObsID(_Base):
 
         _logger.debug('Exiting parse_PPS_dir.')
         return
-
-    def return_file_list_on_pattern(self, 
-                                    pattern: str, 
-                                    list_of_files: list | None = None):
-        """
-        Returns a list of PPS filenames based on the regular expression pattern 
-        passed in.
-
-        Parameters
-        ----------
-        pattern : str
-            A string with a regular expression (re) pattern. The pattern must 
-            use proper 're' operators for the 're' python package.
-        list_of_files : list | None, optional
-            A list of filenames to search, by default will use 
-            self._files['PPS'].
-
-        Returns
-        -------
-        list
-            List of files matching the pattern passed in.
-        """
-
-        _logger.debug(f'Searching PPS files for pattern: {pattern}')
-
-        if list_of_files is None:
-            list_of_files = self._get_list_of_PPS_files()
-
-        files = []
-        for filename in list_of_files:
-            if re.search(pattern,filename):
-                files.append(filename)
-
-        # Return 'None' if no files of pattern were found.
-        _logger.debug(f'Number of files found: {len(files)}')
-        
-        return files
     
     def run_cifbuild(self):
         """
@@ -1857,7 +1959,7 @@ class ObsID(_Base):
         _logger.debug('Running cifbuild.')
         MyTask('cifbuild',{'observationdate' : obs_date}).run()
 
-        _ = self.get_cal_ind()
+        _ = self._get_cal_ind()
 
         os.environ['SAS_CCF'] = self._files['sas_ccf']
         _logger.info('SAS_CCF = {0}'.format(self._files['sas_ccf']))
@@ -1868,97 +1970,15 @@ class ObsID(_Base):
         been downloaded, and if not it will download the file.
         """
 
-        summary_filename = self.return_file_list_on_pattern(self._file_patterns['main_summary'])
+        summary_filename = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])
 
         if not summary_filename:
             download_filename = f'P{self._obsid}OBX000SUMMAR0000.HTM'
             self.download_PPS_data(filename=download_filename)
 
-        summary_filename = self.return_file_list_on_pattern(self._file_patterns['main_summary'])[0]
+        summary_filename = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])[0]
 
         return summary_filename
-    
-    def return_PPS_filenames(self,
-                             pattern_dict: dict, 
-                             list_of_files: list | None = None):
-        """
-        Returns a list of PPS filenames based on a filename pattern dictionary.
-
-        The dictionary passed in must have the keys:
-
-            'Source' : Data source identifier (DD)
-
-            'Product': Product filename field (TTTTTT)
-
-            'Format' : File format or extension (FFF)
-
-        This follows the general format for PPS file names:
-
-            POOOOOOOOOODDUEEETTTTTTSXXX.FFF
-
-        Parameters
-        ----------
-        pattern_dict : dict
-            PPS product type pattern dictionary.
-        list_of_files : list | None, optional
-            List of files to search, by default will use self._files['PPS'].
-
-        Returns
-        -------
-        list
-            List of PPS files matching the product type pattern dictionary.
-        """
-
-        source  = pattern_dict['Source']
-        product = pattern_dict['Product']
-        format  = pattern_dict['Format']
-
-        pattern = f'.*{source}.*{product}.*{format}'
-
-        files = self.return_file_list_on_pattern(pattern, list_of_files=list_of_files)
-
-        return files
-
-    def get_all_PPS_filenames(self):
-        """
-        This returns a list of all possible PPS filenames, regardless of
-        whether or not the PPS files have already been downloaded.
-
-        Returns
-        -------
-        list
-            List of all PPS files for the Obs ID.
-        """
-
-        cwd = os.getcwd()
-
-        _logger.debug(f'CWD: {cwd}')
-
-        self._set_data_sub_dirs()
-
-        if not os.path.exists(self._obs_dir) or not os.path.exists(self._pps_dir):
-            _logger.info('Missing directory (obs or pps).')
-            _logger.info(f'Making obs_dir and sub dirs: {self._obs_dir}')
-            self._set_data_sub_dirs(create=True)
-
-        _logger.debug(f'Changing into the pps_dir: {self._pps_dir}')
-        os.chdir(self._pps_dir)
-
-        reqs = requests.get(f'https://heasarc.gsfc.nasa.gov/FTP/xmm/data/rev0/{self._obsid}/PPS/')
-        soup = BeautifulSoup(reqs.text, 'html.parser')
-
-        self.ALL_PPS_FILES = []
-        for link in soup.find_all('a'):
-            file = link.get('href')
-            if file[0] == 'P':
-                self.ALL_PPS_FILES.append(file)
-
-        _logger.debug(f'Changing back to original dir: {cwd}')
-        os.chdir(cwd)
-
-        _logger.debug(f'{len(self.ALL_PPS_FILES)} files found.')
-
-        return self.ALL_PPS_FILES
     
     def clear_obs_dir(self):
         """
@@ -2008,10 +2028,10 @@ class ObsID(_Base):
         self._files['ODF'] = self._get_list_of_ODF_files()
         self._files['PPS'] = self._get_list_of_PPS_files()
         self._files['work'] = self._get_list_of_work_files()
-        _ = self.get_cal_ind()
-        _ = self.get_SUM_SAS()
-        self.find_event_list_files(print_output = self._output_to_terminal)
-        self.find_rgs_spectra_files(print_output = self._output_to_terminal)
+        _ = self._get_cal_ind()
+        _ = self._get_SUM_SAS()
+        self._find_event_list_files(print_output = self._output_to_terminal)
+        self._find_rgs_spectra_files(print_output = self._output_to_terminal)
 
     def get_obs_info(self):
         """
@@ -2209,9 +2229,9 @@ class ObsID(_Base):
                                     f'obsid = {self._obsid} not found!')
         
         _logger.debug('Finding event list files')
-        self.find_event_list_files(print_output=False)
+        self._find_event_list_files(print_output=False)
         _logger.debug('Finding speactra files')
-        self.find_rgs_spectra_files(print_output=False)
+        self._find_rgs_spectra_files(print_output=False)
 
         # Check if corresponding instrument was active
         out_message = {}
@@ -2355,14 +2375,14 @@ class ObsID(_Base):
                             print(f"  {x}")
 
         # Check if run sucsessfully
-        self.find_event_list_files(print_output=False)
+        self._find_event_list_files(print_output=False)
         if (len(self._files['PNevt_list']) == 0) and run_ep:
             print("Something has gone wrong. I cant find any event list files after running epproc. \n")
         if (len(self._files['M1evt_list']) == 0 and len(self._files['M2evt_list']) == 0 and run_em):
             print("Something has gone wrong. I cant find any event list files after running emproc. \n")
         if (len(self._files['R1evt_list']) == 0 and len(self._files['R2evt_list']) == 0 and run_rgs):
             print("Something has gone wrong. I cant find any event list files after running rgsproc. \n")
-        self.find_rgs_spectra_files(print_output=False)
+        self._find_rgs_spectra_files(print_output=False)
     
     def _run_calibration(self,
                          cifbuild_opts: dict | list | str,
@@ -2704,6 +2724,18 @@ class _EPICPPSFile:
             filename = os.path.join(self._aw3_path,self._filename)
         return str(filename)
     
+    @property
+    def return_instance(self):
+
+        from pysas.xmmio import XMMEventList, XMMLightCurve, XMMFits
+
+        if self._type == 'event_list':
+            return XMMEventList(self.link)
+        elif self._type == 'image':
+            return XMMFits(self.link)
+        elif self._type == 'light_curve':
+            return XMMLightCurve.lcurve_from_file(self.link)
+
     def _parse_filename(self):
         """
         Parses a 31-character XMM-Newton PPS filename and stores the 
@@ -2825,16 +2857,6 @@ class _EPICPPSFile:
 
         return
 
-    def return_instance(self):
-
-        from pysas.xmmio import XMMEventList, XMMLightCurve, XMMFits
-
-        if self._type == 'event_list':
-            return XMMEventList(self.link)
-        elif self._type == 'image':
-            return XMMFits(self.link)
-        elif self._type == 'light_curve':
-            return XMMLightCurve.lcurve_from_file(self.link)
 
 class _EPICPPSInst:
 
@@ -2856,24 +2878,39 @@ class _EPICPPSInst:
     def __repr__(self):
         return (f"<EPIC Instrument Files ObsID={self._obsid}, Inst={self._inst_id}>")
 
-class _PPSFiles:
 
-    def __init__(self,pps_file_list):
+class PPSFiles(_Base):
+    """
+    """
+    def __init__(self, obsid, 
+                 data_dir    = None,
+                 logfilename = None,
+                 tasklogdir  = None,
+                 output_to_terminal = True,
+                 output_to_file     = False):
 
-        self._file_list = pps_file_list
+        _Base.__init__(self, obsid, 
+                       data_dir    = data_dir,
+                       logfilename = logfilename,
+                       tasklogdir  = tasklogdir,
+                       output_to_terminal = output_to_terminal,
+                       output_to_file     = output_to_file)
+
+        self._pps_dir_exists = os.path.exists(self._pps_dir)
+        self._get_all_PPS_filenames()
 
         # --- Single Files ---
-        self._summary_file     = self._get_single_file(self._return_file_list_on_pattern, self._file_patterns['main_summary'], 'summary_file')
-        self._attitude_file    = self._get_single_file(self._return_PPS_filenames, self.PPS_Products.OBS['ATTTSR_FIT'], 'attitude_file')
-        self._calind_file      = self._get_single_file(self._return_PPS_filenames, self.PPS_Products.OBS['CALIND_FIT'], 'calind_file')
-        self._epic_source_list = self._get_single_file(self._return_PPS_filenames, self.PPS_Products.EPIC['OBSMLI_FIT'], 'epic_source_list')
+        self._summary_file     = self._get_single_file(self.get_PPS_filenames_with_pattern, self._file_patterns['main_summary'], 'summary_file')
+        self._attitude_file    = self._get_single_file(self.get_PPS_product_filenames, self.PPS_Products.OBS['ATTTSR_FIT'], 'attitude_file')
+        self._calind_file      = self._get_single_file(self.get_PPS_product_filenames, self.PPS_Products.OBS['CALIND_FIT'], 'calind_file')
+        self._epic_source_list = self._get_single_file(self.get_PPS_product_filenames, self.PPS_Products.EPIC['OBSMLI_FIT'], 'epic_source_list')
 
         # --- File Lists ---
-        self._epic_event_lists  = self._get_file_list(self._return_file_list_on_pattern, self._file_patterns['EPIC_event_lists'])
-        self._epic_images       = self._get_file_list(self._return_file_list_on_pattern, self._file_patterns['EPIC_images'])
-        self._rgs_event_lists   = self._get_file_list(self._return_file_list_on_pattern, self._file_patterns['RGS_event_lists'])
-        self._rgs_spectra       = self._get_file_list(self._return_file_list_on_pattern, self._file_patterns['RGS_spectra'])
-        self._epic_light_curves = self._get_file_list(self._return_PPS_filenames, self.PPS_Products.EPIC['FBKTSR_FIT'])
+        self._epic_event_lists  = self._get_file_list(self.get_PPS_filenames_with_pattern, self._file_patterns['EPIC_event_lists'])
+        self._epic_images       = self._get_file_list(self.get_PPS_filenames_with_pattern, self._file_patterns['EPIC_images'])
+        self._rgs_event_lists   = self._get_file_list(self.get_PPS_filenames_with_pattern, self._file_patterns['RGS_event_lists'])
+        self._rgs_spectra       = self._get_file_list(self.get_PPS_filenames_with_pattern, self._file_patterns['RGS_spectra'])
+        self._epic_light_curves = self._get_file_list(self.get_PPS_product_filenames, self.PPS_Products.EPIC['FBKTSR_FIT'])
 
         file_exts = {'fits'  : '(FIT|FTZ)',
                      'png'   : 'PNG',
@@ -2882,9 +2919,9 @@ class _PPSFiles:
                      'ascii' : '(ASC|ASZ)'}
 
         self.Files       = type('file_lists', (), {})()
-        self.Files.all   = self._file_list
+        self.Files.all   = self._PPS_file_list
         for key, value in file_exts.items():
-            flist = self._return_file_list_on_pattern(rf'^.*\.{value}$')
+            flist = self.get_PPS_filenames_with_pattern(rf'^.*\.{value}$')
             setattr(self.Files, key, flist)
 
         self.MOS1 = self._create_epic_inst('M1')
@@ -2904,6 +2941,11 @@ class _PPSFiles:
         self._core_files.extend(self.RGS_Spectra)
 
         self._aw3_path   = os.path.join('s3://nasa-heasarc/xmm/data/rev0/',self._obsid,'PPS')
+
+        if not os.path.exists(self._work_dir):
+            os.makedirs(self._work_dir, exist_ok=True)
+        _logger.info(f'Changing to {self._work_dir}')
+        os.chdir(self._work_dir)
 
     @property
     def Summary_File(self):
@@ -2947,12 +2989,23 @@ class _PPSFiles:
 
     @property
     def All_Files(self):
-        return self._file_list
+        return self._PPS_file_list
 
     @property
     def AWS_S3_Path(self):
         return self._aw3_path
 
+    def get_AWS_file_path(self,filename):
+
+        if isinstance(filename,str):
+            filepath = os.path.join(self.AWS_S3_Path,filename)
+        elif isinstance(filename,list):
+            filepath = []
+            for file in filename:
+                filepath.append(os.path.join(self.AWS_S3_Path,file))
+
+        return filepath
+    
     def Download_All_Files(self, **kwargs):
         """
         This handles preliminary setup for downloading PPS data files, then 
@@ -3106,93 +3159,16 @@ class _PPSFiles:
 
         return
     
-    def _return_file_list_on_pattern(self, 
-                                     pattern: str, 
-                                     list_of_files: list | None = None):
-        """
-        Returns a list of PPS filenames based on the regular expression pattern 
-        passed in.
-
-        Parameters
-        ----------
-        pattern : str
-            A string with a regular expression (re) pattern. The pattern must 
-            use proper 're' operators for the 're' python package.
-        list_of_files : list | None, optional
-            A list of filenames to search, by default will use self._file_list.
-
-        Returns
-        -------
-        list
-            List of files matching the pattern passed in.
-        """
-
-        _logger.debug(f'Searching PPS files for pattern: {pattern}')
-
-        if list_of_files is None:
-            list_of_files = self._file_list
-
-        files = []
-        for filename in list_of_files:
-            if re.search(pattern,filename):
-                files.append(filename)
-
-        # Return 'None' if no files of pattern were found.
-        _logger.debug(f'Number of files found: {len(files)}')
-        
-        return files
-
-    def _return_PPS_filenames(self,
-                              pattern_dict: dict, 
-                              list_of_files: list | None = None):
-        """
-        Returns a list of PPS filenames based on a filename pattern dictionary.
-
-        The dictionary passed in must have the keys:
-
-            'Source' : Data source identifier (DD)
-
-            'Product': Product filename field (TTTTTT)
-
-            'Format' : File format or extension (FFF)
-
-        This follows the general format for PPS file names:
-
-            POOOOOOOOOODDUEEETTTTTTSXXX.FFF
-
-        Parameters
-        ----------
-        pattern_dict : dict
-            PPS product type pattern dictionary.
-        list_of_files : list | None, optional
-            List of files to search, by default will use self._files['PPS'].
-
-        Returns
-        -------
-        list
-            List of PPS files matching the product type pattern dictionary.
-        """
-
-        source  = pattern_dict['Source']
-        product = pattern_dict['Product']
-        format  = pattern_dict['Format']
-
-        pattern = f'.*{source}.*{product}.*{format}'
-
-        files = self._return_file_list_on_pattern(pattern, list_of_files=list_of_files)
-
-        return files
-
     def _create_epic_inst(self, inst: str):
         """
         Helper method to fetch files and initialize an _EPICPPSInst object 
         for a specific instrument ('M1', 'M2', 'PN').
         """
         # Dynamically build the regex patterns using f-strings
-        evnt_lst = self._return_file_list_on_pattern(rf'^.*{inst}.*S\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
-        image    = self._return_file_list_on_pattern(rf'^.*{inst}.*8\d{{3}}\.FTZ$', list_of_files=self.EPIC_Images)
-        lght_crv = self._return_file_list_on_pattern(rf'^.*{inst}.*\.FTZ$', list_of_files=self.EPIC_Light_Curves)
-        unsch_ev = self._return_file_list_on_pattern(rf'^.*{inst}.*U\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
+        evnt_lst = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*S\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
+        image    = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*8\d{{3}}\.FTZ$', list_of_files=self.EPIC_Images)
+        lght_crv = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*\.FTZ$', list_of_files=self.EPIC_Light_Curves)
+        unsch_ev = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*U\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
 
         # Handle optional unscheduled event list
         unsch_path = None
@@ -3223,55 +3199,8 @@ class _PPSFiles:
             _logger.debug(f' >{f}')
         return files
 
-class PPSFiles(_PPSFiles,_Base):
-    """
-    """
-    def __init__(self, obsid, 
-                 data_dir    = None,
-                 logfilename = None,
-                 tasklogdir  = None,
-                 output_to_terminal = True,
-                 output_to_file     = False):
 
-        _Base.__init__(self, obsid, 
-                       data_dir    = data_dir,
-                       logfilename = logfilename,
-                       tasklogdir  = tasklogdir,
-                       output_to_terminal = output_to_terminal,
-                       output_to_file     = output_to_file)
 
-        self._pps_dir_exists = os.path.exists(self._pps_dir)
-        all_files = self._get_all_PPS_filenames()
-
-        _PPSFiles.__init__(self,all_files)
-
-        if not os.path.exists(self._work_dir):
-            os.makedirs(self._work_dir, exist_ok=True)
-        _logger.info(f'Changing to {self._work_dir}')
-        os.chdir(self._work_dir)
-
-    def _get_all_PPS_filenames(self):
-        """
-        This returns a list of all possible PPS filenames, regardless of
-        whether or not the PPS files have already been downloaded.
-
-        Returns
-        -------
-        list
-            List of all PPS files for the Obs ID.
-        """
-        reqs = requests.get(f'https://heasarc.gsfc.nasa.gov/FTP/xmm/data/rev0/{self._obsid}/PPS/')
-        soup = BeautifulSoup(reqs.text, 'html.parser')
-
-        all_files = []
-        for link in soup.find_all('a'):
-            file = link.get('href')
-            if file[0] == 'P':
-                all_files.append(file)
-
-        _logger.debug(f'{len(all_files)} files found.')
-
-        return all_files
 
 
 

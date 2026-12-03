@@ -320,9 +320,9 @@ class sas_config:
             else:
                 sspw = espw
             sas_init_info = _initializesas(init_sas_dir,
-                                        init_ccf_dir,
-                                        verbosity = sveb,
-                                        suppress_warning = sspw)
+                                           init_ccf_dir,
+                                           verbosity = sveb,
+                                           suppress_warning = sspw)
             if self.config.getboolean('sas','print_initialization_info',fallback=False):
                 print(sas_init_info)
             # SAS Ready
