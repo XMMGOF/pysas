@@ -75,12 +75,12 @@ class _Base:
 
         # This simplifies discovery of several common PPS files.
         # Reasoning: While these files can be found using 
-        # 'return_PPS_filenames', the returned list(s) 
+        # 'get_PPS_product_filenames', the returned list(s) 
         # would need additional filtering.
         # For example, 'EPIC_images' would take two calls to 
-        # 'return_PPS_filenames' depending on whether the
+        # 'get_PPS_product_filenames' depending on whether the
         # Obs is slew or not. This gets around that.
-        # Also, 'return_PPS_filenames' for SUMMAR files 
+        # Also, 'get_PPS_product_filenames' for SUMMAR files 
         # would return a list of multiple files. This allows the 
         # main file to be selected directly.
         self._file_patterns = {'main_summary'     : r'^.*OBX.*SUMMAR.*\.HTM$',
@@ -196,38 +196,81 @@ class _Base:
         """The 10 digit Observation ID."""
         return self._obsid
 
-    @property
-    def data_dir(self):
-        """Path to the base data directory."""
+    def _get_data_dir(self):
         return self._data_dir
+    def _set_data_dir(self, value):
+        if isinstance(value, pathlib.PosixPath)
+            value = str(value)
+        if not os.path.exists(value):
+            try:
+                os.makedirs(value, exist_ok=True)
+            except Exception as e:
+                raise ValueError(f"Cannot create directory: {e}") from e
+        self._data_dir = value
+    data_dir = property(_get_data_dir, _set_data_dir,
+                doc="""Path to the base data directory.""")
 
-    @property
-    def obs_dir(self):
-        """Path to the observation data directory, 
-        by default 'data_dir/obsid'."""
+    def _get_obs_dir(self):
         return self._obs_dir
+    def _set_obs_dir(self, value):
+        if isinstance(value, pathlib.PosixPath)
+            value = str(value)
+        if not os.path.exists(value):
+            try:
+                os.makedirs(value, exist_ok=True)
+            except Exception as e:
+                raise ValueError(f"Cannot create directory: {e}") from e
+        self._obs_dir = value
+        self._set_data_sub_dirs()
+    obs_dir = property(_get_obs_dir, _set_obs_dir,
+                doc="""Path to the observation data directory,
+                by default 'data_dir/obsid'.""")
 
-    @property
-    def odf_dir(self):
-        """Path to the directory containing the ODF data products, 
-        by default 'obs_dir/ODF'.
-        """
+    def _get_odf_dir(self):
         return self._odf_dir
+    def _set_odf_dir(self, value):
+        if isinstance(value, pathlib.PosixPath)
+            value = str(value)
+        if not os.path.exists(value):
+            try:
+                os.makedirs(value, exist_ok=True)
+            except Exception as e:
+                raise ValueError(f"Cannot create directory: {e}") from e
+        self._odf_dir = value
+    odf_dir = property(_get_odf_dir, _set_odf_dir,
+                doc="""Path to the directory containing the ODF data products,
+                by default 'obs_dir/ODF'.""")
 
-    @property
-    def pps_dir(self):
-        """Path to the directory containing the PPS data products, 
-        by default 'obs_dir/PPS'.
-        """
+    def _get_pps_dir(self):
         return self._pps_dir
+    def _set_pps_dir(self, value):
+        if isinstance(value, pathlib.PosixPath)
+            value = str(value)
+        if not os.path.exists(value):
+            try:
+                os.makedirs(value, exist_ok=True)
+            except Exception as e:
+                raise ValueError(f"Cannot create directory: {e}") from e
+        self._pps_dir = value
+    pps_dir = property(_get_pps_dir, _set_pps_dir,
+                doc="""Path to the directory containing the PPS data products,
+                by default 'obs_dir/PPS'.""")
 
-    @property
-    def work_dir(self):
-        """Path to the directory containing the SAS generated data products, 
-        by default 'obs_dir/work'.
-        """
+    def _get_work_dir(self):
         return self._work_dir
-
+    def _set_work_dir(self, value):
+        if isinstance(value, pathlib.PosixPath)
+            value = str(value)
+        if not os.path.exists(value):
+            try:
+                os.makedirs(value, exist_ok=True)
+            except Exception as e:
+                raise ValueError(f"Cannot create directory: {e}") from e
+        self._work_dir = value
+    work_dir = property(_get_work_dir, _set_work_dir,
+                doc="""Path to the directory containing the SAS generated data 
+                products, by default 'obs_dir/work'.""")
+    
     def get_PPS_product_filenames(self,
                                   pattern_dict: dict, 
                                   list_of_files: list | None = None):
@@ -1850,7 +1893,7 @@ class ObsID(_Base):
             _logger.info('No main summary file found in PPS directory.')
 
         # Attitude File
-        attitude_file = self.return_PPS_filenames(self.PPS_Products.OBS['ATTTSR_FIT'])
+        attitude_file = self.get_PPS_product_filenames(self.PPS_Products.OBS['ATTTSR_FIT'])
         if attitude_file:
             self.attitude_file = attitude_file[0]
             _logger.info(f'Attitude file found.')
@@ -1859,7 +1902,7 @@ class ObsID(_Base):
             _logger.info('No attitude file found in PPS directory.')
 
         # Calibration Index File (CALIND)
-        calind_file = self.return_PPS_filenames(self.PPS_Products.OBS['CALIND_FIT'])
+        calind_file = self.get_PPS_product_filenames(self.PPS_Products.OBS['CALIND_FIT'])
         if calind_file:
             self.calind_file = calind_file[0]
             _logger.info(f'Calibration index (CALIND) file found.')
@@ -1892,7 +1935,7 @@ class ObsID(_Base):
             _logger.info('No EPIC images (FITS) found in PPS directory.')
 
         # EPIC Source List
-        self.EPIC_source_list = self.return_PPS_filenames(self.PPS_Products.EPIC['OBSMLI_FIT'])
+        self.EPIC_source_list = self.get_PPS_product_filenames(self.PPS_Products.EPIC['OBSMLI_FIT'])
         if self.EPIC_source_list:
             self.EPIC_source_list.sort()
             _logger.info(f'EPIC source list found.')
@@ -1964,6 +2007,30 @@ class ObsID(_Base):
         os.environ['SAS_CCF'] = self._files['sas_ccf']
         _logger.info('SAS_CCF = {0}'.format(self._files['sas_ccf']))
 
+    def find_event_list_files(self, print_output: bool = True):
+        """
+        Checks the observation directory (obs_dir) for basic unfiltered 
+        event list files created by 'epproc', 'emproc', 'epchain', 
+        'emchain', and 'rgsproc'.
+
+        Adds them to 'files' dictrionary with the keys:
+
+            'PNevt_list'
+            'M1evt_list'
+            'M2evt_list'
+            'R1evt_list'
+            'R2evt_list'
+
+        Parameters
+        ----------
+        print_output : bool, optional
+            Print list of files found, by default True
+        """
+
+        self._find_event_list_files(print_output = print_output)
+
+        return
+    
     def get_main_summary_filename(self):
         """
         Returns the filename of the main summary (HTML) file. Checks if it has 
