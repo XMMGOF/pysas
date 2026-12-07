@@ -1,7 +1,29 @@
 ChangeLog for pysas
 =================
 
-Version 2.5.0 - 2026-??-?? (RT)
+Version 2.6.0 - 2026-12-20 (RT)
+---------------
+
++ xmmfits   : A new class for working with XMM FITS files.
+
++ xmmeventlist : A new class for working with XMM event lists. Includes 
+                 filtering and plotting.
+
++ xmmlightcurve: A new class for working with XMM light curves. Includes 
+                 filtering and plotting.
+
++ PPSFiles  : A new class for working with PPS files. Keeps track of filenames 
+              and includes methods for finding specific files and products.
+
+- logger    : Removed loguru as the base log handler.
+
++ logger    : Introduced a new log handler custom built for pySAS.
+
++ obsid     : Changes to ObsID and introduction of _Base which is the parent 
+              class of ObsID and PPSFiles.
+
+
+Version 2.5.0 - 2026-07-07 (RT)
 ---------------
 
 + All files : Update and format docstrings to NumPy-style format. Add type hints
