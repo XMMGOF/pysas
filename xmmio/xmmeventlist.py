@@ -78,7 +78,40 @@ class XMMEventList(XMMFits):
              vmax=None,
              data=None):
         """
-        Bins the projected sky pixels (X and Y) into a 2D array.
+        Creates a 2D plot of the events in the event list. Bins the events into 
+        a 2D histogram.
+
+        Parameters
+        ----------
+        nbins : tuple, optional
+            The number of pixels in each direction, by default (600,600).
+        binsize : int | float | tuple, optional
+            The size of the pixels in telescope pixels, by default None
+        squarepixels : bool, optional
+            Whether to force the bin size to be equal in both directions, 
+            by default True
+        xlim : list, optional
+            A two element list with the x axis plot limits, by default None
+        ylim : list, optional
+            A two element list with the y axis plot limits, by default None
+        center : list, optional
+            A two element list with the RA and DEC of where the plot should be
+            centered, by default None
+        ax : matplotlib.axes.Axes, optional
+            A matplotlib axis handle to use for the plot, by default None
+        title : str, optional
+            A title for the plot, by default None
+        vmin : int | float, optional
+            Minimum scaling value for the z axis, by default None
+        vmax : int | float, optional
+            Maximum scaling value for the z axis, by default None
+        data : Table, optional
+            Alternative data table to use for plotting, by default None
+
+        Returns
+        -------
+        matplotlib.axes.Axes
+            The matplotlib axes handle.
         """
 
         if data is None: data = self.data
@@ -189,7 +222,23 @@ class XMMEventList(XMMFits):
                            ):
         """
         Reads an XMM-Newton event list, extracts events and GTIs, and bins them.
-        XMM-Newton typically stores GTIs in extensions starting with 'STDGTI' or 'GTI'.
+        XMM-Newton typically stores GTIs in extensions starting with 
+        'STDGTI' or 'GTI'.
+
+        Parameters
+        ----------
+        dt : int, optional
+            Time bin size for creating the light curve, by default 100
+        time_col : str, optional
+            The name of the time column in the FITS file, by default 'TIME'
+        gti : list, optional
+            A list of tuples with the start and stop times for the GTI, 
+            by default None
+
+        Returns
+        -------
+        XMMLightCurve
+            An XMM light curve object.
         """
         # Only recalculate the light curve if there was a change.
         if self.__recalc_light_curve or (dt != self.light_curve.dt):
@@ -228,6 +277,25 @@ class XMMEventList(XMMFits):
                              expr: str,
                              return_mask: bool = False,
                              apply_mask: bool = True):
+        """
+        Filters the event list based on the expression passed in.
+
+        Parameters
+        ----------
+        expr : str
+            The filtering expression.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
 
         expr_tree = self._parse_filter_string(expr)
         filt_mask = self._apply_filter_tree(expr_tree)
@@ -243,6 +311,27 @@ class XMMEventList(XMMFits):
         return
     
     def filter_on_pattern(self,expression,return_mask=False,apply_mask=True):
+        """
+        Filters the event list based on the pattern column in the data. Either 
+        a value or an expression can be passed in. If a value is passed in then 
+        the filter 'PATTERN == X' is assumed.
+
+        Parameters
+        ----------
+        expression : int | float | str
+            The pattern value or expression.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
 
         if not isinstance(expression,(int,float,list,tuple,str)):
             print('The expression must be a str, list, tuple, or an int.')
@@ -272,6 +361,27 @@ class XMMEventList(XMMFits):
         return
     
     def filter_on_flag(self,expression,return_mask=False,apply_mask=True):
+        """
+        Filters the event list based on the flag column in the data. Either 
+        a value or an expression can be passed in. If a value is passed in then 
+        the filter 'FLAG == X' is assumed.
+
+        Parameters
+        ----------
+        expression : int | float | str
+            The flag value or expression.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
     
         if not isinstance(expression,(int, float, str)):
             print('The expression must be a str or an int.')
@@ -293,6 +403,26 @@ class XMMEventList(XMMFits):
         return
     
     def filter_on_energy(self,expression,return_mask=False,apply_mask=True):
+        """
+        Filters the event list based on the given energy range. Either a pair of 
+        values giving an energy range or an expression can be passed in.
+
+        Parameters
+        ----------
+        expression : list | tuple | str
+            The energy range or expression.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
 
         if isinstance(expression,(int,float)):
             # If in keV instead of eV
@@ -326,6 +456,28 @@ class XMMEventList(XMMFits):
         return
 
     def filter_on_rate(self,expression,return_mask=False,apply_mask=True):
+        """
+        Filters the event list based on the rate or counts from the light curve. 
+        Either a value or an expression can be passed in. If a value is passed 
+        in then the filter 'RATE <= X' is assumed. To filter on COUNTS instead 
+        of RATE pass in an expression. e.g. 'COUNTS <= X'.
+
+        Parameters
+        ----------
+        expression : int | float | str
+            The rate value or expression.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
 
         if isinstance(expression,(int,float)):
             expression = f'RATE <= {expression}'
@@ -342,6 +494,29 @@ class XMMEventList(XMMFits):
         return
     
     def filter_on_gti(self,gti,return_mask=False,apply_mask=True):
+        """
+        Filters the event list based on a good time interval (GTI). Either 
+        a filename or a list of tuples can be passed in.
+
+        If the input is a list it must have the following form: 
+            [(start_1, stop_1), (start_2, stop_2), ...]
+
+        Parameters
+        ----------
+        gti : list | str
+            The GTI in list form or a GTI filename.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        """
 
         # Check if file
         if isinstance(gti,str):
@@ -373,6 +548,29 @@ class XMMEventList(XMMFits):
         return
     
     def filter_on_region(self,expression,return_mask=False,apply_mask=True,return_region=False):
+        """
+        Filters the event list based on a region. 
+
+        Parameters
+        ----------
+        expression : str | PixelRegion | SkyRegion
+            The filter expression or Astropy Region object.
+        return_mask : bool, optional
+            Whether to return the filtering mask created by the expression, 
+            by default False
+        apply_mask : bool, optional
+            Whether to apply the filtering mask to the event list data, 
+            by default True
+        return_region : bool, optional
+            Whether to return the created Astropy region, by default False
+
+        Returns
+        -------
+        mask : np.ndarray, optional
+            The filtering mask if return_mask = True.
+        region : Region, optional
+            The Astropy region used for filtering if return_region = True.
+        """
 
         from regions import PixCoord, PixelRegion, SkyRegion
 
@@ -413,6 +611,17 @@ class XMMEventList(XMMFits):
             return
     
     def _apply_mask_to_data(self,mask,add_hist=True):
+        """
+        Function to apply a mask to the data.
+
+        Parameters
+        ----------
+        mask : np.ndarray
+            The array or boolean values for the mask.
+        add_hist : bool, optional
+            Whether or not to add the apllied filter to the HISTORY keyword in 
+            the header, by default True
+        """
 
         data = self._data
         original_count = len(data)
@@ -432,6 +641,17 @@ class XMMEventList(XMMFits):
         return
     
     def _get_skyxy_maxmin(self):
+        """
+        Returns the max/min X/Y pixel values and the reference pixel from the 
+        WCS.
+
+        Returns
+        -------
+        x : list
+            List of x values, [xmin,xref,xmax].
+        y : list
+            List of y values, [ymin,yref,ymax].
+        """
         x = np.array([0,0,0])
         for i,key in enumerate(['REFXLMIN','REFXCRPX','REFXLMAX']):
             x[i] = self.primary_header[key]
@@ -556,14 +776,33 @@ class XMMEventList(XMMFits):
         Reads an XMM-Newton Good Time Interval (GTI) file.
         It attempts to read the file as a FITS file first; if that fails, 
         it assumes the file is an ASCII text file.
-        
-        Parameters:
-        - gti_file: str, path to the GTI file.
-        - ext_name: str, optional specific FITS extension name to read (e.g., 'STDGTI04').
-                    If None, auto-detects the first extension with START/STOP columns.
-                    
-        Returns:
-        - list of tuples: [(start_1, stop_1), (start_2, stop_2), ...]
+
+        Parameters
+        ----------
+        gti_file : str
+            Path to the GTI file.
+        ext_name : str, optional
+            Specific FITS extension name to read (e.g., 'STDGTI04').
+            If None, auto-detects the first extension with START/STOP columns, 
+            by default None
+
+        Returns
+        -------
+        list
+            List of tuples: [(start_1, stop_1), (start_2, stop_2), ...]
+
+        Raises
+        ------
+        FileNotFoundError
+            File not found.
+        KeyError
+            Extension not found in FITS file.
+        ValueError
+            No GTI extension with START/STOP columns found.
+        ValueError
+            ASCII file must have at least two columns for START and STOP.
+        IOError
+            Failed to read file as either FITS or ASCII.
         """
         if not os.path.exists(gti_file):
             raise FileNotFoundError(f"File not found: {gti_file}")
@@ -617,14 +856,20 @@ class XMMEventList(XMMFits):
 
     def _is_valid_gti_format(self,gti_var) -> bool:
         """
-        Checks if a variable matches the output format of read_xmm_gti:
-        A list of tuples, where each tuple contains exactly two numeric values (start, stop).
-        
-        Parameters:
-        - gti_var: The variable to test.
-        
-        Returns:
-        - bool: True if valid, False otherwise.
+        Checks if a variable matches the output format of _read_xmm_gti:
+        A list of tuples, where each tuple contains exactly two numeric 
+        values (start, stop). Should be of the form: 
+            [(start_1, stop_1), (start_2, stop_2), ...]
+
+        Parameters
+        ----------
+        gti_var : list
+            The GTI list to test.
+
+        Returns
+        -------
+        bool
+            True if valid, False otherwise.
         """
         # 1. It must be a list
         if not isinstance(gti_var, list):
@@ -661,6 +906,19 @@ class XMMEventList(XMMFits):
         return True
 
     def _add_history(self,hist=None,slctexpr=None):
+        """
+        Modifies the 'HISTORY' keyword in the header. Also adds any filters 
+        applied to the keyword 'SLCTEXPR'. The filters applied can be recreated 
+        from this expression.
+
+        Parameters
+        ----------
+        hist : str, optional
+            The description to add to the 'HISTORY' keyword, by default None.
+        slctexpr : str | list, optional
+            The filter expressions to add to the 'SLCTEXPR' keyword, 
+            by default None.
+        """
 
         from pysas import __version__ as version
         iso_time = datetime.now().isoformat()
@@ -680,12 +938,24 @@ class XMMEventList(XMMFits):
 
     #### Begin expression parsing functions.
     def _parse_filter_string(self, expr: str, force_negate: bool = False):
-        """Recursively parses a boolean filtering string.
+        """
+        Recursively parses a boolean filtering string.
         
         Warning: This will most likely fail if you try to get too fancy with 
                  the expression str. Just save everyone some grief and keep
                  it simple.
 
+        Parameters
+        ----------
+        expr : str
+            The expression to parse.
+        force_negate : bool, optional
+            Whether all sub-expressions are negated, by default False
+
+        Returns
+        -------
+        list | dict
+            The parsed filter expression.
         """
         expr = expr.strip()
         if not expr: return None
@@ -740,7 +1010,24 @@ class XMMEventList(XMMFits):
     def _apply_filter_tree(self, tree: list | dict) -> np.ndarray:
         """
         Recursively navigates the parsed syntax tree, routes nodes to their 
-        respective filtering functions, and combines them using boolean logic.
+        respective filtering functions, and combines them using boolean logic. 
+
+        Parameters
+        ----------
+        tree : list | dict
+            The output from _parse_filter_string.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The computed filter mask.
+
+        Raises
+        ------
+        ValueError
+            Unknown node type.
+        ValueError
+            Unknown logical operator.
         """
         # BASE CASE: It's a single Node (a dictionary)
         if isinstance(tree, dict):
@@ -791,7 +1078,26 @@ class XMMEventList(XMMFits):
             return current_mask
     
     def _evaluate_range_node(self, range_str: str):
-        """Validates and evaluates a single range string."""
+        """
+        Validates and evaluates a single filter node of type 'range'.
+
+        Parameters
+        ----------
+        range_str : str
+            The 'range' filter node.
+
+        Returns
+        -------
+        tuple
+            A tuple containing the operator and value pairs.
+
+        Raises
+        ------
+        ValueError
+            Invalid interval range if low > high.
+        SyntaxError
+            Invalid range string.
+        """
         OPS = {'==': operator.eq, '!=': operator.ne,
                '<=': operator.le, '>=': operator.ge,
                '<':  operator.lt, '>':  operator.gt}
@@ -842,10 +1148,26 @@ class XMMEventList(XMMFits):
         raise SyntaxError(f'Invalid range string: {range_str}')
 
     def _classify_node(self, node_str: str, force_negate: bool = False) -> dict:
-        """Classifies nodes into Region, Relational, Range, or Other."""
-        KEYWORDS = ['TIME', 'RAWX', 'RAWY', 'DETX', 'DETY', 'X', 'Y', 'PHA', 'PI', 'FLAG',
-                    'PATTERN', 'PAT_ID', 'PAT_SEQ', 'CCDNR', 'TIME_RAW', 'ENERGY', 'GTI',
-                    'TELX', 'TELY', 'RA', 'DEC', 'RATE', 'COUNTS']
+        """
+        Classifies nodes into Region, Relational, Range, or Other.
+
+        Parameters
+        ----------
+        node_str : str
+            The node string to classify.
+        force_negate : bool, optional
+            Whether all sub-nodes should be negated, by default False.
+
+        Returns
+        -------
+        dict
+            The parsed filter expression.
+        """
+        # Allowed filtering keywords
+        KEYWORDS = ['TIME', 'RAWX', 'RAWY', 'DETX', 'DETY', 'X', 'Y', 'PHA', 
+                    'PI', 'FLAG', 'PATTERN', 'PAT_ID', 'PAT_SEQ', 'CCDNR', 
+                    'TIME_RAW', 'ENERGY', 'GTI', 'TELX', 'TELY', 'RA', 'DEC', 
+                    'RATE', 'COUNTS']
         OPS = {'==': operator.eq, '!=': operator.ne,
                '<=': operator.le, '>=': operator.ge,
                '<':  operator.lt, '>':  operator.gt}
@@ -973,6 +1295,16 @@ class XMMEventList(XMMFits):
     def _filter_on_relational(self, node: dict) -> np.ndarray:
         """
         Handles relational filtering (e.g., PATTERN == 0, PI <= 3000).
+
+        Parameters
+        ----------
+        node : dict
+            The parsed filter expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
         """
         keyword = node['keyword']
         op = node['operator']
@@ -989,6 +1321,16 @@ class XMMEventList(XMMFits):
     def _filter_on_range(self, node: dict) -> np.ndarray:
         """
         Handles range filtering (e.g., PI in [500:2000]).
+
+        Parameters
+        ----------
+        node : dict
+            The parsed filter expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
         """
         keyword = node['keyword']
         intervals = node['evaluated_intervals']
@@ -1001,6 +1343,19 @@ class XMMEventList(XMMFits):
         return mask
 
     def _filter_on_region(self, node: dict) -> np.ndarray:
+        """
+        Handles filtering by regions.
+
+        Parameters
+        ----------
+        node : dict
+            The parsed filter expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
+        """
 
         from regions import PixCoord
 
@@ -1034,7 +1389,18 @@ class XMMEventList(XMMFits):
     
     def _filter_on_other(self, node: dict) -> np.ndarray:
         """
-        Handles specialized fallback filtering (e.g., bitwise flags: (FLAG & 0x766ba000) == 0).
+        Handles specialized fallback filtering 
+        (e.g., bitwise flags: (FLAG & 0x766ba000) == 0).
+
+        Parameters
+        ----------
+        node : dict
+            The parsed filter expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
         """
         content = node['content']
 
@@ -1047,6 +1413,19 @@ class XMMEventList(XMMFits):
         return mask
     
     def _filter_on_flag(self, expression: str) -> np.ndarray:
+        """
+        Handles filtering on flags.
+
+        Parameters
+        ----------
+        expression : str
+            The filtering expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
+        """
     
         flag = None
         operator = ''
@@ -1120,6 +1499,19 @@ class XMMEventList(XMMFits):
         return mask
 
     def _filter_on_rate(self, node: dict) -> np.ndarray:
+        """
+        Handles filtering on RATE or COUNTS.
+
+        Parameters
+        ----------
+        node : dict
+            The parsed filter expression.
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
+        """
 
         keyword = node['keyword']
         op = node['operator']
@@ -1167,7 +1559,16 @@ class XMMEventList(XMMFits):
         **events** in the event list. The similar function _compute_gti_mask
         that is part of XMMLightCurve computes a mask of **time bins** in the
         light curve.
-        
+
+        Parameters
+        ----------
+        gti : list
+            _description_
+
+        Returns
+        -------
+        mask : np.ndarray
+            The filtering mask.
         """
         mask = np.zeros_like(self.data['TIME'], dtype=bool)
         for sgti in gti:
@@ -1181,6 +1582,21 @@ class XMMEventList(XMMFits):
         """
         Recursively navigates the parsed syntax tree and rebuilds it into 
         a clean, standardized boolean expression string.
+
+        Parameters
+        ----------
+        tree : dict | list
+            The parsed filter expression.
+
+        Returns
+        -------
+        str
+            A reconstructed filter expression.
+
+        Raises
+        ------
+        ValueError
+            Unknown node type.
         """
         op_to_str = {operator.lt: "<",
                      operator.le: "<=",

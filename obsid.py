@@ -199,7 +199,7 @@ class _Base:
     def _get_data_dir(self):
         return self._data_dir
     def _set_data_dir(self, value):
-        if isinstance(value, pathlib.PosixPath)
+        if isinstance(value, pathlib.PosixPath):
             value = str(value)
         if not os.path.exists(value):
             try:
@@ -213,7 +213,7 @@ class _Base:
     def _get_obs_dir(self):
         return self._obs_dir
     def _set_obs_dir(self, value):
-        if isinstance(value, pathlib.PosixPath)
+        if isinstance(value, pathlib.PosixPath):
             value = str(value)
         if not os.path.exists(value):
             try:
@@ -229,7 +229,7 @@ class _Base:
     def _get_odf_dir(self):
         return self._odf_dir
     def _set_odf_dir(self, value):
-        if isinstance(value, pathlib.PosixPath)
+        if isinstance(value, pathlib.PosixPath):
             value = str(value)
         if not os.path.exists(value):
             try:
@@ -244,7 +244,7 @@ class _Base:
     def _get_pps_dir(self):
         return self._pps_dir
     def _set_pps_dir(self, value):
-        if isinstance(value, pathlib.PosixPath)
+        if isinstance(value, pathlib.PosixPath):
             value = str(value)
         if not os.path.exists(value):
             try:
@@ -259,7 +259,7 @@ class _Base:
     def _get_work_dir(self):
         return self._work_dir
     def _set_work_dir(self, value):
-        if isinstance(value, pathlib.PosixPath)
+        if isinstance(value, pathlib.PosixPath):
             value = str(value)
         if not os.path.exists(value):
             try:
@@ -716,6 +716,29 @@ class _Base:
         self._output_to_file = output_to_file
 
     def _set_repo(self,repo):
+        """
+        Validates the download repository to use. If repo is 'None' then pysas 
+        will use the repo value from the config file.
+        
+        Options include: 
+
+        'esa','xsa','heasarc','nasa','sciserver','fornax','aws'
+
+        Parameters
+        ----------
+        repo : str
+            The repo to use for downloading files.
+
+        Returns
+        -------
+        str
+            The validated repo.
+
+        Raises
+        ------
+        ValueError
+            Download repository not recognized.
+        """
 
         # Set repo from config file (default 'esa')
         _logger.debug(f'Checking repo: {repo}')
@@ -732,6 +755,183 @@ class _Base:
             else:
                 _logger.info(f'Will download data from {repo}.')
             return repo
+    
+    def _check_for_ccf_cif(self):
+        """
+        Checks if the ccf.cif file exists.
+
+        Returns
+        -------
+        bool
+            Whether or not the ccf.cif file was found.
+        """
+        exists = False
+
+        # Check if ccf.cif file exists.
+        for path, directories, files in os.walk(self._obs_dir):
+            for file in files:
+                if 'ccf.cif' in file:
+                    if os.path.exists(os.path.join(path,file)):
+                        exists = True
+        return exists
+    
+    def _check_for_SUM_SAS(self):
+        """
+        Checks if the the SUM.SAS file exists.
+
+        Returns
+        -------
+        bool
+            Whether or not the SUM.SAS file was found.
+        """
+        exists = False
+
+        # Looking for *SUM.SAS file.
+        for path, directories, files in os.walk(self._obs_dir):
+            for file in files:
+                if 'SUM.SAS' in file:
+                    if os.path.exists(os.path.join(path,file)):
+                        exists = True
+        return exists
+    
+    def _check_for_manifest(self,return_file_name: bool = False):
+        """
+        Checks if manifest file exists.
+
+        Parameters
+        ----------
+        return_file_name : bool, optional
+            Whether or not to return the name of the MANIFEST file.
+        
+        Returns
+        -------
+        str
+            Name of the MANIFEST file.
+        """
+
+        exists = False
+
+        MANIFEST = glob.glob(self._obs_dir+'/**/*MANIFEST*', recursive=True)
+        if len(MANIFEST) > 0:
+            if os.path.exists(MANIFEST[0]): 
+                exists = True
+                MANIFEST = MANIFEST[0]
+        
+        if return_file_name:
+            return exists, MANIFEST
+        else:
+            return exists
+    
+    def _get_list_of_ODF_files(self):
+        """
+        Returns list of all files in the the ODF directory.
+
+        Returns
+        -------
+        list
+            List of all files in the odf_dir.
+        """
+        file_list = []
+        if os.path.exists(self._odf_dir):
+            file_list = glob.glob(self._odf_dir+'/*')
+
+        return file_list
+    
+    def _get_list_of_PPS_files(self):
+        """
+        Returns list of all files in the the PPS directory.
+
+        Returns
+        -------
+        list
+            List of all files in the pps_dir.
+        """
+        file_list = []
+        if os.path.exists(self._pps_dir):
+            file_list = glob.glob(self._pps_dir+'/*')
+        
+        # Remove 'index.html' from the list if present.
+        try:
+            file_list.remove(os.path.join(self._pps_dir,'index.html'))
+        except ValueError:
+            pass
+
+        return file_list
+    
+    def _get_list_of_work_files(self):
+        """
+        Returns list of all files in the the work directory.
+
+        Returns
+        -------
+        list
+            List of all files in the work_dir.
+        """
+        file_list = []
+        if os.path.exists(self._work_dir):
+            file_list = glob.glob(self._work_dir+'/*')
+
+        return file_list
+    
+    def _inisas(self,sas_dir,sas_ccfpath,verbosity=4,suppress_warning=1):
+        """
+        --Not intended to be used by the end user. Internal use only.--
+
+        Simple wrapper for '_initializesas' defined in init_sas.py.
+
+        SAS initialization should happen automatically.
+
+        Parameters
+        ----------
+        sas_dir : str
+            Path to SAS directory.
+        sas_ccfpath : str
+            Path to SAS calibration directory.
+        verbosity : int
+            SAS verbosity value. Defaults to 4.
+        suppress_warning : int
+            SAS suppress warning value. Defaults to 1.
+        """
+        self.sas_dir = sas_dir
+        self.sas_ccfpath = sas_ccfpath
+        self.verbosity = verbosity
+        self.suppress_warning = suppress_warning
+
+        return_info = _initializesas(self.sas_dir, self.sas_ccfpath, 
+                                    verbosity = self.verbosity, 
+                                    suppress_warning = self.suppress_warning)
+        print(return_info)
+        return
+
+    def _sas_talk(self,verbosity=4,suppress_warning=1):
+        """
+        Simple function to set general SAS veriables 'verbosity' and 
+        'suppress_warning'.
+
+        Parameters
+        ----------
+        verbosity : int
+            SAS verbosity value. Defaults to 4.
+        suppress_warning : int
+            SAS suppress warning value. Defaults to 1.
+        """
+
+        self.verbosity = verbosity
+        self.suppress_warning = suppress_warning
+
+        os.environ['SAS_VERBOSITY'] = '{}'.format(self.verbosity)
+        os.environ['SAS_SUPPRESS_WARNING'] = '{}'.format(self.suppress_warning)
+    
+    def _remove_attr(self, attr_name):
+        """
+        Removes an attribute from 'self'.
+
+        Parameters
+        ----------
+        attr_name : str
+            Name of attribute to remove from 'self'.
+        """
+        if hasattr(self, attr_name): delattr(self, attr_name)
 
 class ObsID(_Base):
     """
@@ -2579,185 +2779,17 @@ class ObsID(_Base):
 
         return
 
-    def _check_for_ccf_cif(self):
-        """
-        Checks if the ccf.cif file exists.
-
-        Returns
-        -------
-        bool
-            Whether or not the ccf.cif file was found.
-        """
-        exists = False
-
-        # Check if ccf.cif file exists.
-        for path, directories, files in os.walk(self._obs_dir):
-            for file in files:
-                if 'ccf.cif' in file:
-                    if os.path.exists(os.path.join(path,file)):
-                        exists = True
-        return exists
-    
-    def _check_for_SUM_SAS(self):
-        """
-        Checks if the the SUM.SAS file exists.
-
-        Returns
-        -------
-        bool
-            Whether or not the SUM.SAS file was found.
-        """
-        exists = False
-
-        # Looking for *SUM.SAS file.
-        for path, directories, files in os.walk(self._obs_dir):
-            for file in files:
-                if 'SUM.SAS' in file:
-                    if os.path.exists(os.path.join(path,file)):
-                        exists = True
-        return exists
-    
-    def _check_for_manifest(self,return_file_name: bool = False):
-        """
-        Checks if manifest file exists.
-
-        Parameters
-        ----------
-        return_file_name : bool, optional
-            Whether or not to return the name of the MANIFEST file.
-        
-        Returns
-        -------
-        str
-            Name of the MANIFEST file.
-        """
-
-        exists = False
-
-        MANIFEST = glob.glob(self._obs_dir+'/**/*MANIFEST*', recursive=True)
-        if len(MANIFEST) > 0:
-            if os.path.exists(MANIFEST[0]): 
-                exists = True
-                MANIFEST = MANIFEST[0]
-        
-        if return_file_name:
-            return exists, MANIFEST
-        else:
-            return exists
-    
-    def _get_list_of_ODF_files(self):
-        """
-        Returns list of all files in the the ODF directory.
-
-        Returns
-        -------
-        list
-            List of all files in the odf_dir.
-        """
-        file_list = []
-        if os.path.exists(self._odf_dir):
-            file_list = glob.glob(self._odf_dir+'/*')
-
-        return file_list
-    
-    def _get_list_of_PPS_files(self):
-        """
-        Returns list of all files in the the PPS directory.
-
-        Returns
-        -------
-        list
-            List of all files in the pps_dir.
-        """
-        file_list = []
-        if os.path.exists(self._pps_dir):
-            file_list = glob.glob(self._pps_dir+'/*')
-        
-        # Remove 'index.html' from the list if present.
-        try:
-            file_list.remove(os.path.join(self._pps_dir,'index.html'))
-        except ValueError:
-            pass
-
-        return file_list
-    
-    def _get_list_of_work_files(self):
-        """
-        Returns list of all files in the the work directory.
-
-        Returns
-        -------
-        list
-            List of all files in the work_dir.
-        """
-        file_list = []
-        if os.path.exists(self._work_dir):
-            file_list = glob.glob(self._work_dir+'/*')
-
-        return file_list
-    
-    def _inisas(self,sas_dir,sas_ccfpath,verbosity=4,suppress_warning=1):
-        """
-        --Not intended to be used by the end user. Internal use only.--
-
-        Simple wrapper for '_initializesas' defined in init_sas.py.
-
-        SAS initialization should happen automatically.
-
-        Parameters
-        ----------
-        sas_dir : str
-            Path to SAS directory.
-        sas_ccfpath : str
-            Path to SAS calibration directory.
-        verbosity : int
-            SAS verbosity value. Defaults to 4.
-        suppress_warning : int
-            SAS suppress warning value. Defaults to 1.
-        """
-        self.sas_dir = sas_dir
-        self.sas_ccfpath = sas_ccfpath
-        self.verbosity = verbosity
-        self.suppress_warning = suppress_warning
-
-        return_info = _initializesas(self.sas_dir, self.sas_ccfpath, 
-                                    verbosity = self.verbosity, 
-                                    suppress_warning = self.suppress_warning)
-        print(return_info)
-        return
-
-    def _sas_talk(self,verbosity=4,suppress_warning=1):
-        """
-        Simple function to set general SAS veriables 'verbosity' and 
-        'suppress_warning'.
-
-        Parameters
-        ----------
-        verbosity : int
-            SAS verbosity value. Defaults to 4.
-        suppress_warning : int
-            SAS suppress warning value. Defaults to 1.
-        """
-
-        self.verbosity = verbosity
-        self.suppress_warning = suppress_warning
-
-        os.environ['SAS_VERBOSITY'] = '{}'.format(self.verbosity)
-        os.environ['SAS_SUPPRESS_WARNING'] = '{}'.format(self.suppress_warning)
-    
-    def _remove_attr(self, attr_name):
-        """
-        Removes an attribute from 'self'.
-
-        Parameters
-        ----------
-        attr_name : str
-            Name of attribute to remove from 'self'.
-        """
-        if hasattr(self, attr_name): delattr(self, attr_name)
-
 
 class _EPICPPSFile:
+    """
+    A special class for EPIC PPS event lists, light curves, and FITS image 
+    files.
+
+    Parameters
+    ----------
+    filename : str
+        The PPS filename.
+    """
 
     def __init__(self,filename):
 
@@ -2779,10 +2811,14 @@ class _EPICPPSFile:
 
     @property
     def name(self):
+        """The filename."""
         return self._filename
 
     @property
     def link(self):
+        """Either the local path to the file, or the link to the location on the 
+        HEASARC's AWS S3 bucket.
+        """
         local = os.path.join(self._local_path,self._filename)
         if os.path.exists(local):
             self._local = True
@@ -2793,6 +2829,15 @@ class _EPICPPSFile:
     
     @property
     def return_instance(self):
+        """
+        Returns an XMM file object, either XMMEventList, XMMFits, or 
+        XMMLightCurve, depending on the type of file.
+
+        Returns
+        -------
+        XMMEventList | XMMFits | XMMLightCurve
+            Special file class.
+        """
 
         from pysas.xmmio import XMMEventList, XMMLightCurve, XMMFits
 
@@ -2829,13 +2874,7 @@ class _EPICPPSFile:
 
         return
     
-    def download(self,
-                 repo: str = None,
-                 data_dir: str | Path  = None,
-                 overwrite: bool = False,
-                 proprietary: bool = False,
-                 credentials_file: str = None,
-                 encryption_key: str = None,):
+    def download(self, overwrite: bool = False, **kwargs):
         """
         This will download a single PPS file. If the PPS file is present then it 
         will not download the file again, unless overwrite=True. Calls 
@@ -2843,35 +2882,13 @@ class _EPICPPSFile:
 
         Parameters
         ----------
-        repo : str, optional
-            Which repository to use to download data. Accepted values are, 
-            'ESA' (data from the XSA), 
-            'NASA' (data from the HEASARC), 
-            'AWS' (data from AWS s3 bucket (NASA)), 
-            'Fornax' (if user is on Fornax),
-            'SciServer' (if user is on SciServer).
-            Defaults to 'ESA' ('XSA') or set by sas_config file.
-        data_dir : str | Path, optional
-            Path to directory where the data will be downloaded. Automatically 
-            creates directory 'data_dir/obsid'. 
-            Default from sas_config file, or current working directory.
         overwrite : bool, optional
             If True will force overwrite of data if obsid data already exists 
             in 'data_dir/obsid'. 
             Defaults to False.
-        proprietary : bool, optional
-            Flag for downloading proprietary data from the XSA at ESA. 
-            Defaults to False.
-        credentials_file : str, optional
-            Path and filename of file containing XSA username and password. For 
-            proprietary data only. (If not given then astroquery will ask user 
-            for username and password.) 
-            Defaults to None.
-        encryption_key : str, optional
-            Encryption key for proprietary data, a string 32 characters long. 
-            -OR- path to file containing ONLY the encryption key. Note: ONLY 
-            used for data from the HEASARC. 
-            Defaults to None.
+        **kwargs
+            Additional keyword arguments: 'data_dir', 'repo', 'proprietary', 
+            'credentials_file', 'encryption_key'
         
         Raises
         ------
@@ -2879,20 +2896,12 @@ class _EPICPPSFile:
             Download repository not recognized.
         """
 
-        # Set repo from config file (default 'esa')
-        _logger.debug(f'Checking repo: {repo}')
-        if repo is None:
-            self._repo = sas_cfg.get_setting('repo')
-            _logger.debug(f'repo from config: {self._repo}')
-        else:
-            if repo.lower() not in repo_opts:
-                _logger.error('Download repository not recognized!')
-                raise ValueError(f'Download repository {repo} not recognized. '\
-                                 f'Allowed Options for repo are {repo_opts}.')
-            else:
-                _logger.info(f'Will download data from {repo}.')
-            self._repo = repo
-            _logger.debug(f'repo set to: {self._repo}')
+        data_dir = kwargs.get('data_dir', None)
+        repo     = kwargs.get('repo', None)
+
+        self.repo = self._set_repo(repo)
+        self._set_data_dir(data_dir)
+        self._set_data_sub_dirs(create=True)
 
         filename = os.path.join(self._local_path,self._filename)
 
@@ -2914,9 +2923,9 @@ class _EPICPPSFile:
                 level          = 'PPS',
                 overwrite      = False,
                 repo           = self._repo,
-                proprietary      = proprietary,
-                encryption_key   = encryption_key,
-                credentials_file = credentials_file,
+                proprietary      = kwargs.get('proprietary', False),
+                credentials_file = kwargs.get('credentials_file', None),
+                encryption_key   = kwargs.get('encryption_key', None),
                 PPS_subset   = True,
                 filename     = self._filename,)
 
@@ -2926,6 +2935,25 @@ class _EPICPPSFile:
 
 
 class _EPICPPSInst:
+    """
+    Special class for each EPIC instrument.
+
+    Parameters
+    ----------
+    event_list : str
+        Event list filename.
+    fits_image : str
+        FITS image filename.
+    light_curve : str
+        Light curve filename.
+    unsch_event_list : str, optional
+        If present, the event list filename for unscheduled observations, 
+        by default None.
+    inst : str, optional
+        Which instrument this is for; 'M1', 'M2', or 'PN', by default None
+    obsid : str, optional
+        The Obs ID, by default None
+    """
 
     def __init__(self,event_list,
                  fits_image,
@@ -2948,6 +2976,70 @@ class _EPICPPSInst:
 
 class PPSFiles(_Base):
     """
+    Class for handling XMM PPS files for a single Obs ID.
+
+    Parameters
+    ----------
+    obsid : str or int
+        The 10 digit Observation ID.
+    data_dir : str, optional
+        Data directory. Defaults to the current directory or set by 
+        sas_config file.
+
+    Attributes
+    ----------
+    Summary_File : str
+        The name of the HTML summary file.
+
+    Attitude_File : str
+        The name of the attitude file.
+
+    Calind_File : str
+        The name of the calibration index file.
+
+    EPIC_Event_Lists : list
+        A list of the EPIC event list files.
+
+    EPIC_Images : list
+        A list of the EPIC FITS image files.
+
+    EPIC_Source_List : list
+        The name of the EPIC source list file.
+
+    EPIC_Light_Curves : list
+        A list of the EPIC light curve files.
+
+    RGS_Event_Lists : list
+        A list of the RGS event list files.
+
+    RGS_Spectra : list
+        A list of the RGS spectra files.
+
+    Core_Files : list
+        A list of the core PPS files.
+
+    All_Files : list
+        A list of all PPS files for this Obs ID.
+
+    AWS_S3_Path : str
+        The path to the PPS directory of the HEASARC's AWS S3 archive for this 
+        Obs ID.
+    
+    Other Parameters
+    ----------------
+    logfilename : str, optional
+        Name of log file where all output will be written. Overrides 
+        default log file names. Defaults to either {obsid}.log or 
+        {taskname}.log.
+    tasklogdir : str, optional
+        Directory for log files. Overrides default log directory. Defaults 
+        to work_dir.
+    output_to_terminal : bool, optional
+        Whether to print log output to the terminal.
+        Defaults to True.
+    output_to_file : bool, optional
+        Whether to write log output to a file.
+        Defaults to False.
     """
     def __init__(self, obsid, 
                  data_dir    = None,
@@ -2955,6 +3047,9 @@ class PPSFiles(_Base):
                  tasklogdir  = None,
                  output_to_terminal = True,
                  output_to_file     = False):
+        """
+        Instantiation method for PPSFiles.
+        """
 
         _Base.__init__(self, obsid, 
                        data_dir    = data_dir,
@@ -3016,53 +3111,89 @@ class PPSFiles(_Base):
 
     @property
     def Summary_File(self):
+        """The name of the HTML summary file."""
         return self._summary_file
 
     @property
     def Attitude_File(self):
+        """The name of the attitude file."""
         return self._attitude_file
 
     @property
     def Calind_File(self):
+        """The name of the calibration index file."""
         return self._calind_file
 
     @property
     def EPIC_Event_Lists(self):
+        """A list of the EPIC event list files."""
         return self._epic_event_lists
 
     @property
     def EPIC_Images(self):
+        """A list of the EPIC FITS image files."""
         return self._epic_images
 
     @property
     def EPIC_Source_List(self):
+        """The name of the EPIC source list file."""
         return self._epic_source_list
 
     @property
     def EPIC_Light_Curves(self):
+        """A list of the EPIC light curve files."""
         return self._epic_light_curves
 
     @property
     def RGS_Event_Lists(self):
+        """A list of the RGS event list files."""
         return self._rgs_event_lists
 
     @property
     def RGS_Spectra(self):
+        """A list of the RGS spectra files."""
         return self._rgs_spectra
 
     @property
     def Core_Files(self):
+        """A list of the core PPS files."""
         return self._core_files
 
     @property
     def All_Files(self):
+        """A list of all PPS files for this Obs ID."""
         return self._PPS_file_list
 
     @property
     def AWS_S3_Path(self):
+        """The path to the PPS directory of the HEASARC's AWS S3 archive for 
+        this Obs ID."""
         return self._aw3_path
 
     def get_AWS_file_path(self,filename):
+        """
+        Takes as input either a single PPS filename or a list of filenames and 
+        returns the filenames with the path to the HEASARC's AWS S3 bucket. 
+        Can be used to access file directly.
+
+        Parameters
+        ----------
+        filename : str | list
+            A sinlge PPS filename or a list of filenames.
+
+        Returns
+        -------
+        str | list
+            The filenames with the path to the HEASARC's AWS S3 bucket.
+
+        Examples
+        --------
+        This returns a list of links to all EPIC light curve files.
+
+        >>>obsid = '0123700101'
+        >>>mypps = pysas.PPSFiles(obsid)
+        >>>filelinks = mypps.get_AWS_file_path(mypps.EPIC_Light_Curves)
+        """
 
         if isinstance(filename,str):
             filepath = os.path.join(self.AWS_S3_Path,filename)
@@ -3082,7 +3213,8 @@ class PPSFiles(_Base):
         Parameters
         ----------
         **kwargs
-            Additional keyword arguments.
+            Additional keyword arguments: 'data_dir', 'repo', 'proprietary', 
+            'credentials_file', 'encryption_key'
         
         Raises
         ------
@@ -3126,6 +3258,9 @@ class PPSFiles(_Base):
         then calls download_data from sasutils. If PPS files are present then 
         will not download the files again, unless overwrite=True.
 
+        The list of files that will be downloaded is stored in the class level 
+        attribute 'Core_Files'.
+
         Parameters
         ----------
         overwrite : bool, optional
@@ -3133,8 +3268,8 @@ class PPSFiles(_Base):
             in 'data_dir/obsid'. 
             Defaults to False.
         **kwargs
-            Additional keyword arguments passed through to underlying download 
-            handler (Astroquery).
+            Additional keyword arguments: 'data_dir', 'repo', 'proprietary', 
+            'credentials_file', 'encryption_key'
         
         Raises
         ------
@@ -3173,7 +3308,8 @@ class PPSFiles(_Base):
             in 'data_dir/obsid'. 
             Defaults to False.
         **kwargs
-            Additional keyword arguments.
+            Additional keyword arguments: 'data_dir', 'repo', 'proprietary', 
+            'credentials_file', 'encryption_key'
         
         Raises
         ------
@@ -3228,8 +3364,18 @@ class PPSFiles(_Base):
     
     def _create_epic_inst(self, inst: str):
         """
-        Helper method to fetch files and initialize an _EPICPPSInst object 
+        Helper method to fetch filenames and initialize an _EPICPPSInst object 
         for a specific instrument ('M1', 'M2', 'PN').
+
+        Parameters
+        ----------
+        inst : str
+            Instrument identifier: 'M1', 'M2', or 'PN'
+
+        Returns
+        -------
+        _EPICPPSInst
+            A special class for each EPIC instrument.
         """
         # Dynamically build the regex patterns using f-strings
         evnt_lst = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*S\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
@@ -3251,14 +3397,46 @@ class PPSFiles(_Base):
                             obsid=self._obsid)
 
     def _get_single_file(self, method, arg, log_name):
-        """Helper to fetch a single file, log it, and safely return the first match."""
+        """
+        Helper to fetch a single filename and return the first match.
+
+        Parameters
+        ----------
+        method : function
+            Function to use to return list of filenames. Allowed options are: 
+            'get_PPS_filenames_with_pattern' or 'get_PPS_product_filenames'.
+        arg : str | dict
+            The input argument for the method passed in.
+        log_name : str
+            The type of file. Only used for debugging.
+
+        Returns
+        -------
+        str
+            The filename returned by the method passed in.
+        """
         files = method(arg)
         file_path = files[0] if files else None
         _logger.debug(f'{log_name}: {file_path}')
         return file_path
 
     def _get_file_list(self, method, arg):
-        """Helper to fetch a list of files, sort them, and log each one."""
+        """
+        Helper to fetch a list of file names, sort them.
+
+        Parameters
+        ----------
+        method : function
+            Function to use to return list of filenames. Allowed options are: 
+            'get_PPS_filenames_with_pattern' or 'get_PPS_product_filenames'.
+        arg : str | dict
+            The input argument for the method passed in.
+
+        Returns
+        -------
+        list
+            List of filenames.
+        """
         files = method(arg)
         if files:
             files.sort()
