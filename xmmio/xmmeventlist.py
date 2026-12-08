@@ -64,6 +64,8 @@ class XMMEventList(XMMFits):
         self.__recalc_light_curve = True
         self._applied_filters = []
         self._gti = None
+        self._tstart = set_unit(self.get_keyword('TSTART', ext=1, default=0.0),'s')
+        self._tstop  = set_unit(self.get_keyword('TSTOP', ext=1, default=0.0),'s')
 
     def plot(self, 
              nbins=(600,600), 
@@ -249,7 +251,7 @@ class XMMEventList(XMMFits):
                 t_start, t_stop = gti[:, 0].min(), gti[:, 1].max()
                 self._gti = gti
             else:
-                t_start, t_stop = event_times.min(), event_times.max()
+                t_start, t_stop = self._tstart.value, self._tstop.value
 
             if dt == 100 and self.light_curve is not None:
                 dt = self.light_curve.dt
@@ -1519,30 +1521,32 @@ class XMMEventList(XMMFits):
 
         lc = self.create_light_curve()
 
-        if keyword == 'RATE':
-            lcmask = op(lc.rate,value)
-        elif keyword == 'COUNTS':
-            lcmask = op(lc.counts,value)
-        time   = lc.time
-        tmax   = lc._tend.value
+        lc.filter_light_curve('',node=node)
 
-        gti = []
-        tstart = None
-        tend   = None
-        for i, elem in enumerate(lcmask):
-            if elem and not tstart:
-                tstart = time[i]
-            if not elem and tstart:
-                tend = time[i]
-            if tstart and i == (len(lcmask)-1):
-                tend = tmax
-            if tstart and tend:
-                interval = (tstart,tend)
-                gti.append(interval)
-                tstart = None
-                tend   = None
+        # if keyword == 'RATE':
+        #     lcmask = op(lc.rate,value)
+        # elif keyword == 'COUNTS':
+        #     lcmask = op(lc.counts,value)
+        # time   = lc.time
+        # tmax   = lc._tend.value
+        # 
+        # gti = []
+        # tstart = None
+        # tend   = None
+        # for i, elem in enumerate(lcmask):
+        #     if elem and not tstart:
+        #         tstart = time[i]
+        #     if not elem and tstart:
+        #         tend = time[i]
+        #     if tstart and i == (len(lcmask)-1):
+        #         tend = tmax
+        #     if tstart and tend:
+        #         interval = (tstart,tend)
+        #         gti.append(interval)
+        #         tstart = None
+        #         tend   = None
 
-        self._gti = gti
+        self._gti = lc._gti
 
         mask = self._compute_gti_mask(gti)
 

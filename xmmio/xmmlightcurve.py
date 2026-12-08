@@ -164,9 +164,9 @@ class XMMLightCurve:
         self._dt = set_unit(dt, self._xunit)
 
         self._bin_lo = self._time[0]
-        self._bin_hi = self._time[-1]
+        self._bin_hi = self._time[-1] + self._dt
         self._tstart = set_unit(kwargs.get('tstart', self._bin_lo), self._xunit)
-        self._tend   = set_unit(kwargs.get('tend', self._bin_hi), self._xunit)
+        self._tstop  = set_unit(kwargs.get('tstop', self._bin_hi), self._xunit)
 
         ex_time = np.append(self._time.value,self._time[-1].value+self.dt)
         self._tmid = set_unit(0.5 * (ex_time[1:] + ex_time[:-1]), self._xunit)
@@ -200,8 +200,8 @@ class XMMLightCurve:
 
         if gti is None:
             # Default GTI covers the whole observation
-            start = set_unit(self._time[0].value, self._xunit)
-            stop  = set_unit(self._time[-1].value, self._xunit)
+            start = self._tstart
+            stop  = self._tstop
             gti = [(start,stop)]
         else:
             if isinstance(gti, tuple):
@@ -215,7 +215,7 @@ class XMMLightCurve:
         self._gti = gti
 
         # GTI masking computation
-        # self._gti_mask = self._compute_gti_mask()
+        self._gti_mask = self._compute_gti_mask()
         
     # --- Properties (Read-only to prevent accidental corruption) ---
     @property
@@ -318,7 +318,11 @@ class XMMLightCurve:
         if m_rel:
             val = float(m_rel.group(3).strip())
             val = int(val) if val.is_integer() else val
-            return {'keyword'  : m_rel.group(1).upper(),
+            if not m_rel.group(1):
+                keyword = 'RATE'
+            else:
+                keyword = m_rel.group(1).upper()
+            return {'keyword'  : keyword,
                     'operator' : OPS[m_rel.group(2)],
                     'value'    : val,}
         else:
@@ -467,8 +471,11 @@ class XMMLightCurve:
              fig=None,
              ax=None,
              apply_mask=True,
+             show_mask=False,
              relative_time=False,
              title=None,
+             horizontal_lines=None,
+             vertical_lines=None,
              **kwargs,):
         """
         Plots the lightcurve using Matplotlib.
@@ -501,17 +508,31 @@ class XMMLightCurve:
             A matplotlib axis handle to use for the plot, by default None
         apply_mask : bool, optional
             Whether or not to apply a GTI mask, by default True
+        show_mask : bool, optional
+            Whether to plot the data filtered out by the GTI mask in green, by default False
         relative_time : bool, optional
             Whether to set the values on the x-axis relative to the start time, by default False
         title : str, optional
             The plot title, by default None
+        horizontal_lines : int | float | list | tuple, optional
+            Value(s) at which to draw horizontal line(s) on the plot, by default None
+        vertical_lines : int | float | list | tuple, optional
+            Value(s) at which to draw vertical line(s) on the plot, by default None
 
         Returns
         -------
-        matplotlib.axes.Axes
-            The matplotlib axes handle.
+        tuple
+            The matplotlib figure and axes handles (fig, ax).
         """
-        
+        import matplotlib.pyplot as plt
+        import numpy as np
+
+        # Line colors
+        color = kwargs.get('color', '#1f77b4')
+        mask_color = kwargs.get('mask_color', '#76cd26')
+        horz_color = kwargs.get('horz_color', 'red')
+        vert_color = kwargs.get('vert_color', 'red')
+
         if fig is None:
             # Create Figure and Axes explicitly
             fig = plt.figure(figsize=(8, 5))
@@ -521,60 +542,121 @@ class XMMLightCurve:
         else:
             ax = fig.add_subplot(111)
 
+        # Deal with time stuff
         if relative_time:
             x = self._time_relative.value
+            if xmin is not None and xmin > self._tstart:
+                xmin -= self._tstart
+            if xmax is not None and xmax > self._tstart:
+                xmax -= self._tstart
+            if vertical_lines is not None:
+                if isinstance(vertical_lines, (int, float)):
+                    vertical_lines = [vertical_lines]
+                for i,v_val in enumerate(vertical_lines):
+                    if v_val > self._tstart:
+                        vertical_lines[i] = v_val - self._tstart
         else:
             x = self._time.value
+            if xmin is not None and xmin < self._tstart:
+                xmin += self._tstart
+            if xmax is not None and xmax < self._tstart:
+                xmax += self._tstart
+            if vertical_lines is not None:
+                if isinstance(vertical_lines, (int, float)):
+                    vertical_lines = [vertical_lines]
+                for i,v_val in enumerate(vertical_lines):
+                    if v_val < self._tstart:
+                        vertical_lines[i] = v_val + self._tstart
 
         if plot_rate:
-            y = self._rate.value
+            raw_y = self._rate.value
             ylabel = f"Rate ({self._rate.unit})"
         else:
-            y = self._counts.value
+            raw_y = self._counts.value
             ylabel = f"Counts ({self._counts.unit})"
         
-        if apply_mask:
-            # Apply mask to show gaps where GTIs are missing (turns data to NaNs)
-            y = np.where(self._gti_mask, y, np.nan)
-
+        # -------------------------------------------------------------
+        # Handle GTI Masking and Plotting
+        # -------------------------------------------------------------
         if label is None:
             label = f'dt = {self._dt}'
-
-        # yt-style styling: step plot, distinct colors, tick formatting
-        ax.step(x, y, where='mid', color='#1f77b4', linewidth=lw, label=label)
+            
+        if apply_mask:
+            # y_good contains only the valid data
+            y_good = np.where(self._gti_mask, raw_y, np.nan)
+            ax.step(x, y_good, where='mid', color=color, linewidth=lw, label=label, zorder=3)
+            
+            if show_mask:
+                # To connect the green line to the blue line, we must expand the 
+                # "bad" mask by 1 index in both directions so they share a boundary point.
+                bad_mask = ~self._gti_mask
+                dilated_bad_mask = bad_mask.copy()
+                
+                # Shift mask left and right using array slicing to expand boundaries
+                dilated_bad_mask[:-1] |= bad_mask[1:]  # Expand to the left
+                dilated_bad_mask[1:]  |= bad_mask[:-1] # Expand to the right
+                
+                y_bad = np.where(dilated_bad_mask, raw_y, np.nan)
+                
+                ax.step(x, y_bad, where='mid', color=mask_color, linewidth=lw, label='Masked Data', alpha=0.7, zorder=2)
+                
+        else:
+            # If masking is off, just plot all the raw data normally
+            ax.step(x, raw_y, where='mid', color=color, linewidth=lw, label=label, zorder=3)
         
-        # Axis labeling and styling
+        # -------------------------------------------------------------
+        # Draw Horizontal Lines
+        # -------------------------------------------------------------
+        if horizontal_lines is not None:
+            if isinstance(horizontal_lines, (int, float)):
+                horizontal_lines = [horizontal_lines]
+            for h_val in horizontal_lines:
+                ax.axhline(h_val, color=horz_color, linestyle='--', alpha=0.7, zorder=4)
+
+        # -------------------------------------------------------------
+        # Draw Vertical Lines
+        # -------------------------------------------------------------
+        if vertical_lines is not None:
+            if isinstance(vertical_lines, (int, float)):
+                vertical_lines = [vertical_lines]
+            for v_val in vertical_lines:
+                ax.axvline(v_val, color=vert_color, linestyle='--', alpha=0.7, zorder=4)
+                
+        # -------------------------------------------------------------
+        # Axis Labeling and Styling
+        # -------------------------------------------------------------
         ax.set_xlabel(f"Time ({self._time.unit})", fontsize=fontsize-2, fontweight='bold')
         ax.set_ylabel(ylabel, fontsize=fontsize-2, fontweight='bold')
+        
         if title is None:
-            if self.instrument is not None:
+            if hasattr(self, 'instrument') and self.instrument is not None:
                 title = f"XMM-Newton {self.instrument} Light Curve"
             else:
-                tinst = f"XMM-Newton Light Curve"
+                title = "XMM-Newton Light Curve"
+                
         ax.set_title(title, fontsize=fontsize, fontweight='bold')
         ax.set_xscale(xscale)
         ax.set_yscale(yscale)
+        
         cxmin, cxmax = ax.get_xlim()
         cymin, cymax = ax.get_ylim()
         if xmin is None: xmin = cxmin
         if xmax is None: xmax = cxmax
         if ymin is None: ymin = cymin
         if ymax is None: ymax = cymax
-        ax.set_xlim(xmin,xmax)
-        ax.set_ylim(ymin,ymax)
+        ax.set_xlim(xmin, xmax)
+        ax.set_ylim(ymin, ymax)
         
         # Tick parameters
         ax.minorticks_on()
         ax.tick_params(which='major', length=6, width=1.5, direction='in')
         ax.tick_params(which='minor', length=3, width=1, direction='in')
-        ax.grid(True, linestyle=':', alpha=0.6)
+        ax.grid(True, linestyle=':', alpha=0.6, zorder=1)
         
         ax.legend()
         
         # Adjust layout tightly, standard in yt
         fig.tight_layout()
-
-        # fig.show()
         
         return fig, ax
 
@@ -584,7 +666,10 @@ class XMMLightCurve:
         lc_table.meta['DT'] = self._dt
         lc_table.write(filename, format='fits', overwrite=True)
 
-    def filter_light_curve(self, filter: int|float|str, y_array: str = 'RATE'):
+    def filter_light_curve(self, 
+                           filter: int|float|str, 
+                           y_array: str = 'RATE',
+                           **kwargs,):
         """
         Filters the light curve and creates a good time interval (GTI) based on 
         the filtering. If a number is passed in for the filter, it applies a 
@@ -622,9 +707,12 @@ class XMMLightCurve:
         """
 
         if isinstance(filter,(int,float)):
-            filter = f'RATE <= {filter}'
+            filter = f'{y_array} <= {filter}'
 
-        node = self._parse_expression(filter)
+        node = kwargs.get('node', None)
+
+        if node is None:
+            node = self._parse_expression(filter)
 
         keyword = node['keyword']
         op = node['operator']
@@ -635,18 +723,18 @@ class XMMLightCurve:
         else:
             mask = op(self.counts,value)
         
-        time   = lc.time
-        tmax   = lc._tend.value
+        time   = self.time
+        tmax   = self._tstop.value
 
         gti = []
         tstart = None
         tend   = None
-        for i, elem in enumerate(lcmask):
+        for i, elem in enumerate(mask):
             if elem and not tstart:
                 tstart = time[i]
             if not elem and tstart:
                 tend = time[i]
-            if tstart and i == (len(lcmask)-1):
+            if tstart and i == (len(mask)-1):
                 tend = tmax
             if tstart and tend:
                 interval = (tstart,tend)
