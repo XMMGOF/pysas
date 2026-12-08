@@ -505,7 +505,6 @@ class _Base:
 
         # Looking for calibration index file (ccf.cif or CALIND).
         self._files['sas_ccf'] = None
-        _logger.info(f'Searching for ccf.cif.')
         ccfcif_list = glob.glob(self._obs_dir+'/**/*ccf.cif', recursive=True)
         if len(ccfcif_list) > 0:
             _logger.info(f'Found ccf.cif file in {ccfcif_list[0]}.')
@@ -1078,7 +1077,6 @@ class ObsID(_Base):
         # Set data_dir and sub dirs
         self._set_data_dir(data_dir)
         self._set_data_sub_dirs(create=True)
-        self._set_obsid()
 
         # Deal with the rest of the inputs.
         self.repo = self._set_repo(repo)
@@ -1349,14 +1347,10 @@ class ObsID(_Base):
                 # Set 'SAS_CCF' enviroment variable.
                 os.environ['SAS_CCF'] = self._files['sas_ccf']
                 _logger.info('SAS_CCF = {0}'.format(self._files['sas_ccf']))
-                if self._output_to_terminal:
-                    print('SAS_CCF = {}'.format(self._files['sas_ccf']))
 
                 # Set 'SAS_ODF' enviroment variable.
                 os.environ['SAS_ODF'] = self._files['sas_odf']
                 _logger.info('SAS_ODF = {0}'.format(self._files['sas_odf']))
-                if self._output_to_terminal:
-                    print('SAS_ODF = {0}'.format(self._files['sas_odf']))
             else:
                 # If either the ccf.cif or *SUM.SAS files are not present, 
                 # then run calibration.
@@ -1365,8 +1359,6 @@ class ObsID(_Base):
             # Set 'SAS_ODF' enviroment variable.
             os.environ['SAS_ODF'] = self._files['sas_odf']
             _logger.info('SAS_ODF = {0}'.format(self._files['sas_odf']))
-            if self._output_to_terminal:
-                print('SAS_ODF = {0}'.format(self._files['sas_odf']))
 
             self.get_active_instruments()
 
@@ -2636,10 +2628,6 @@ class ObsID(_Base):
                     _logger.info(out_note)
                     for x in self._files[k]:
                         _logger.debug(f'{x}')
-                    if self._output_to_terminal:
-                        print(out_note)
-                        for x in self._files[k]:
-                            print(f"  {x}")
 
         # Check if run sucsessfully
         self._find_event_list_files(print_output=False)
