@@ -51,16 +51,17 @@ from pysas.logger import (_logger,
                           _log_enable_file, 
                           _log_disable_file,)
 
-from .xmmfits import XMMFits
+from .xmmfiles import XMMFits, XMMSourceList
 from .xmmlightcurve import XMMLightCurve
 
 
 class XMMEventList(XMMFits):
 
-    def __init__(self,fits_file):
-        super().__init__(fits_file)
+    def __init__(self,filename):
+        super().__init__(filename)
 
         self.light_curve = None
+        self.source_list = None
         self.__recalc_light_curve = True
         self._applied_filters = []
         self._gti = None
@@ -78,7 +79,8 @@ class XMMEventList(XMMFits):
              title=None,
              vmin=None,
              vmax=None,
-             data=None):
+             show_sources=False,
+             data=None,):
         """
         Creates a 2D plot of the events in the event list. Bins the events into 
         a 2D histogram.
@@ -107,6 +109,9 @@ class XMMEventList(XMMFits):
             Minimum scaling value for the z axis, by default None
         vmax : int | float, optional
             Maximum scaling value for the z axis, by default None
+        show_sources : bool, optional
+            Whether to show source regions on the plot. Requires a source list 
+            to previously be set, by default False
         data : Table, optional
             Alternative data table to use for plotting, by default None
 
@@ -199,6 +204,17 @@ class XMMEventList(XMMFits):
             X, Y = np.meshgrid(xedges, yedges)
             ax.pcolormesh(X, Y, H, origin='lower', norm='log', vmin=vmin, vmax=vmax)
 
+        # Plot sources
+        if show_sources:
+            if self.source_list is None:
+                print('The user needs to set a source list to plot sources.')
+            else:
+                self.source_list._get_regions()
+                for scr_num,region in self.source_list._regions.items():
+                    pixel_region = region.to_pixel(wcs)
+                    artist = pixel_region.as_artist(color='lime')
+                    ax.add_artist(artist)
+
         # Formatting
         ax.set_xlabel('RA')
         ax.set_ylabel('DEC')
@@ -274,6 +290,55 @@ class XMMEventList(XMMFits):
             self.__recalc_light_curve = False
 
         return self.light_curve
+    
+    def set_source_list(self,source_list):
+
+        if isinstance(source_list, str):
+            self.source_list = XMMSourceList(source_list)
+        elif isinstance(source_list, XMMSourceList):
+            self.source_list = source_list
+
+        return
+
+    #### General Note on Filtering ####
+    # 
+    # All filtering functions run through filter_on_expression. The individual
+    # functions parse user input and convert it into a standard XMM filtering 
+    # expression. That expression is then passed to filter_on_expression which 
+    # passes it through _parse_filter_string, _apply_filter_tree, and 
+    # _rebuild_expression_string.
+    # 
+    #   - _parse_filter_string: Takes the expression and converts it into a form
+    #                           that can be used by the sub-filtering functions.
+    #                           The output is a filtering tree which is a 
+    #                           structured list of the filtering expressions. If
+    #                           only a sinlge filtering expression is used then 
+    #                           it will only be a single dict.
+    # 
+    #   - _apply_filter_tree  : Takes the output of _parse_filter_string and 
+    #                           directs the output to the various filtering 
+    #                           functions. This is done recursively for 
+    #                           complicated or nested filtering expressions. It
+    #                           recursively builds the filtering mask from the 
+    #                           filter tree. Each individual filtering node is 
+    #                           sent to one of the following functions:
+    # 
+    #                           _filter_on_relational
+    #                           _filter_on_range
+    #                           _filter_on_region
+    #                           _filter_on_other
+    #                           _filter_on_flag
+    #                           _compute_gti_mask
+    # 
+    #                           These compute the filtering mask for a single 
+    #                           filtering expression and return it to 
+    #                           _apply_filter_tree.
+    # 
+    #   - _rebuild_expression_string: Takes the filtering tree and reconstructs 
+    #                           the filtering expression into a standard form. 
+    #                           Using a standard form prevents potential issues
+    #                           down the line.
+    #
     
     def filter_on_expression(self, 
                              expr: str,
@@ -1521,8 +1586,8 @@ class XMMEventList(XMMFits):
 
         lc = self.create_light_curve()
 
-        lc.filter_light_curve('',node=node)
-
+        # Moved to filter_light_curve in the light curve object.
+        #
         # if keyword == 'RATE':
         #     lcmask = op(lc.rate,value)
         # elif keyword == 'COUNTS':
@@ -1546,9 +1611,11 @@ class XMMEventList(XMMFits):
         #         tstart = None
         #         tend   = None
 
+        # The filtering function for the light curve object will find the GTI
+        lc.filter_light_curve('',node=node)
         self._gti = lc._gti
 
-        mask = self._compute_gti_mask(gti)
+        mask = self._compute_gti_mask(self._gti)
 
         return mask
     

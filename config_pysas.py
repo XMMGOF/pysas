@@ -271,7 +271,7 @@ class sas_config:
         # Checks if defaults from config file exist.
         sdir = self.get_setting("sas_dir")
         sccf = self.get_setting("sas_ccfpath")
-        if not (os.path.exists(sdir) and os.path.exists(sccf)):
+        if not (os.path.isdir(sdir) and os.path.isdir(sccf)):
             if len(sdir) > 0 or len(sccf) > 0:
                 print('There is a problem with SAS directories in the config file!')
                 print('Could not find:')
@@ -293,8 +293,11 @@ class sas_config:
             3. No initialization.
         """
         def _validate(test_str):
-            if test_str and os.path.isdir(test_str):
-                return os.path.abspath(test_str)
+            if test_str:
+                if os.path.isdir(test_str):
+                    return os.path.abspath(test_str)
+                else:
+                    print(f'Warning: The path {test_str} is not a directory!')
             else:
                 return ''
 
@@ -330,8 +333,7 @@ class sas_config:
         else:
             # SAS Not Ready
             # This checks if there is a problem with the config file
-            if not sas_ready:
-                self._check_sas_paths()
+            self._check_sas_paths()
             return False
 
 sas_cfg = sas_config()

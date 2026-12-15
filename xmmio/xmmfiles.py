@@ -25,7 +25,7 @@
 # Contains classes for different files used by SAS and pySAS.
 
 # Standard library imports
-import os, warnings
+import os, warnings, re
 import pathlib
 from pathlib import Path
 
@@ -33,7 +33,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 from astropy.io import fits
-from astropy.table import Table
+from astropy.table import QTable, Table
 from astropy.units import Quantity
 from astropy import units as u
 from astropy.wcs import WCS
@@ -42,12 +42,172 @@ from astropy.utils.exceptions import AstropyWarning
 
 # Local application imports
 from pysas.sasutils import (parse_value, 
-                            set_unit,)
+                            set_unit,
+                            get_region,
+                            path_and_filename,)
 from pysas.logger import (_logger, 
                           _log_enable_terminal, 
                           _log_disable_terminal, 
                           _log_enable_file, 
                           _log_disable_file,)
+
+class _XMMFile:
+
+    def __init__(self, 
+                 filename: str = '', 
+                 path: str     = '',
+                 obsid: str    = '',
+                 local: bool   = True,
+                 odf: bool     = False,
+                 pps: bool     = False,
+                 ccf: bool     = False,
+                 read_only: bool = True,
+                 user_set: bool  = False,
+                 environment_variable: str = '',
+                ):
+
+        # All attributes and methods start with _ to keep everything private.
+
+        self._filename = filename
+        self._path     = path
+        self._local    = local
+        self._obsid    = obsid
+        self._odf      = odf
+        self._pps      = pps
+        self._ccf      = ccf
+        self._read_only = read_only
+        self._user_set  = user_set
+        self._environment_variable = environment_variable
+
+        if not read_only and (self._odf or self._ccf):
+            # Print warning about how these are protected files.
+            pass
+
+        aw3_path_base = 's3://nasa-heasarc/xmm/data/rev0/'
+
+        if self._odf:
+            aw3_path = os.path.join(aw3_path_base,self._obsid,'ODF')
+        elif self._pps:
+            aw3_path = os.path.join(aw3_path_base,self._obsid,'PPS')
+        elif self._ccf:
+            # Add modified aw3_path_base later
+            pass
+        else:
+            aw3_path = None
+
+        self._aw3_path = aw3_path
+
+    def __repr__(self):
+        return self._link
+    
+    @property
+    def _link(self):
+        if self._local:
+            return os.path.join(self._path,self._filename)
+        elif self._aw3_path:
+            return os.path.join(self._aw3_path,self._filename)
+
+    @classmethod
+    def _get_xmm_file_object(cls, value, **kwargs):
+
+        if not isinstance(value, (str, Path)):
+            raise TypeError(f"Expected a str or pathlib.Path object, got {type(value).__name__}")
+        
+        to_cls = {}
+
+        to_cls['path'], to_cls['filename'] = path_and_filename(value)
+
+        # Check if AWS s3 bucket in path
+        if 's3://nasa-heasarc/xmm/' in to_cls['path']:
+            to_cls['local'] = False
+
+        # Check if filename matches PPS format. Grab Obs ID.
+        pattern = r'^P(\d{10})(?:M1|M2|PN|EP|R1|R2|RG|OM|CA|OB)'
+        match = re.match(pattern, to_cls['filename'])
+        if match:
+            to_cls['obsid'] = match.group(1)
+
+        to_cls.update(kwargs)
+
+        return cls(**to_cls)
+    
+    def _set_environ_variable(self,
+                              variable: str,
+                              value: str | list = None,
+                              prepend: bool = True,
+                              force: bool = False):
+        """
+        The function first checks if the enviroment variable already exists. If not 
+        it will be created and set to value. If variable alread exists the function 
+        will check if value is already present. If not it will add it either 
+        prepending (default) or appending. All this checking will be ignored if
+        force = True.
+
+        Parameters
+        ----------
+        variable : str
+            The name of the environment variable to be set.
+        value : str | list, optional
+            The value to which the environment variable will be set, 
+            by default None (self._link).
+        prepend : bool, optional
+            Whether to prepend or append the variable, by default True (prepend).
+        force : bool, optional
+            Whether to forcefully overwrite the pre-existing variable, 
+            by default False.
+
+        Raises
+        ------
+        TypeError
+            Input value must be str or list.
+        """
+
+        self._environment_variable = variable
+
+        if value is None:
+            value = [self._link]
+
+        if isinstance(value, str):
+            value = [value]
+
+        if not isinstance(value, list):
+            raise TypeError('Input value must be str or list.')
+        
+        if force:
+            os.environ[variable] = os.pathsep.join(value)
+        else:
+            for value in value:
+                environ_var = os.environ.get(variable)
+                # Create variable if it does not exist.
+                if not environ_var:
+                    os.environ[variable] = value
+                else:
+                    splitpath = environ_var.split(os.pathsep)
+                    # Only add if the new value does not exist in the variable.
+                    if not value in splitpath:
+                        if prepend:
+                            splitpath.insert(0,value)
+                        else:
+                            splitpath.append(value)
+                        os.environ[variable] = os.pathsep.join(splitpath)
+
+    def _make_dir(self, value = None):
+
+        if value is None: value = self._link
+
+        if isinstance(value, pathlib.PosixPath):
+            value = str(value)
+        try:
+            if not os.path.isdir(value):
+                os.makedirs(value, exist_ok=True)
+                _logger.debug(f'Directory created: {value}')
+        except Exception as e:
+            raise ValueError(f"Cannot create directory: {e}") from e
+
+        self._path  = value
+        self._local = True
+
+        return
 
 class XMMFits:
     """
@@ -111,7 +271,7 @@ class XMMFits:
             ext = ''
             ext_names = ['EVENTS','RATE','COUNTS','SPECTRUM','SPECRESP',
                          'BADPIX','STDGTI','ATTHK','CALINDEX','MATRIX',
-                         'EBOUNDS',
+                         'EBOUNDS','SRCLIST',
                          ]
             for extnm in ext_names:
                 if extnm in self._xmmhdul:
@@ -129,10 +289,12 @@ class XMMFits:
                         self._wcs = _wcs.celestial
                         self._wcs.pixel_shape = (51840, 51840)
                     else:
-                        self._wcs   = WCS(self._data_head)
-
+                        self._wcs = WCS(self._data_head)
             else:
-                self._data      = self.get_data(ext=0)
+                try:
+                    self._data = self.get_data(ext=0)
+                except:
+                    self._data = None
                 if self._data is not None:
                     self._data_head = self.get_header(ext=0)
                     with warnings.catch_warnings():
@@ -300,5 +462,53 @@ class XMMFits:
 
     def _check_if_aws_s3(self,filename):
         return filename[:32] == 's3://nasa-heasarc/xmm/data/rev0/'
+
+
+class XMMSourceList(XMMFits):
+
+    def __init__(self,filename):
+        super().__init__(filename)
+
+        # Need to check if the source list is a PPS product or 
+        # created by emldetect as they are different.
+
+        self._PPS_file = False
+
+        if 'SRC_NUM' in self.data.keys() and \
+           'ORIGIN' in self.primary_header.keys():
+            self._PPS_file = True
+            self._read_sources_from_PPS_file()
+        else:
+            self._read_sources_from_emldetect_file()
+
+    def _read_sources_from_PPS_file(self):
+
+        SRC_NUM = self.data['SRC_NUM']
+        RA      = set_unit(self.data['RA'],u.deg)
+        DEC     = set_unit(self.data['DEC'],u.deg)
+        RADIUS  = set_unit(np.full((len(SRC_NUM)), 30, dtype=np.float32),u.arcsec)
+
+        self.sources = QTable([SRC_NUM,RA,DEC,RADIUS], names=('SRC_NUM','RA','DEC','RADIUS'))
+
+    def _read_sources_from_emldetect_file(self):
+
+        # Filter repeated data
+        data = self.data[self.data['ID_BAND'] == 1]
+
+        SRC_NUM = self.data['ML_ID_SRC']
+        RA      = set_unit(self.data['RA'],u.deg)
+        DEC     = set_unit(self.data['DEC'],u.deg)
+        RADIUS  = set_unit(np.full((len(SRC_NUM)), 30, dtype=np.float32),u.arcsec)
+
+        self.sources = QTable([SRC_NUM,RA,DEC,RADIUS], names=('SRC_NUM','RA','DEC','RADIUS'))
+
+    def _get_regions(self):
+
+        self._regions = {}
+
+        for source in self.sources:
+            region = get_region('CIRCLE',[source['RA'],source['DEC'],source['RADIUS']],False)
+            self._regions[source['SRC_NUM']] = region
+
 
 

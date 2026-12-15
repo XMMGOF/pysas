@@ -71,7 +71,7 @@ from pysas import xmmio
 from pysas.obsid import ObsID, PPSFiles
 from pysas.sastask import MyTask
 from pysas.config_pysas import run_config
-from pysas.xmmio import XMMEventList, XMMLightCurve
+from pysas.xmmio import XMMEventList, XMMLightCurve, XMMSourceList
 from pysas.sasutils import (download_data,
                             update_calibration_files,
                             parse_value,

@@ -39,6 +39,13 @@ from pysas.sasutils import load_json_from_package
 from pysas.pysasplotutils import quick_image_plot as qip
 from pysas.pysasplotutils import quick_light_curve_plot as qlcp
 
+from pysas.xmmio.xmmfiles import _XMMFile
+_gxfo = _XMMFile._get_xmm_file_object
+from pysas.sasutils import (parse_value, 
+                            set_unit,
+                            get_region,
+                            path_and_filename,)
+
 from pysas.logger import (_logger, 
                           _log_enable_terminal, 
                           _log_disable_terminal, 
@@ -67,11 +74,28 @@ class _Base:
                              tasklogdir  = tasklogdir,
                              output_to_terminal = output_to_terminal,
                              output_to_file     = output_to_file)
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs()
+        
+        # Creates the object self._data_dir
+        self._config_data_dir(data_dir)
+
+        # Creates the objects (but does not creat the directories!)
+        #   self._obs_dir
+        #   self._odf_dir
+        #   self._pps_dir
+        #   self._work_dir
+        self._set_obs_sub_dirs()
+
+        # Set up dummy variables
+        self._ccf_cif = _gxfo('')
+        self._sas_odf = _gxfo('')
         self._files = {}
         self._PPS_file_list = []
+
+        # Check if things exist and set environment variables.
         self._set_obsid()
+
+        # Set the download repository
+        self._set_repo()
 
         # This simplifies discovery of several common PPS files.
         # Reasoning: While these files can be found using 
@@ -114,30 +138,29 @@ class _Base:
         # ---------------------------------------------------------
         # Validate Directories
         # ---------------------------------------------------------
-        if not os.path.exists(self._obs_dir):
-            _logger.info(f'obs_dir not found at {self._obs_dir}. User must download data!')
-            if 'SAS_ODF' in os.environ:
-                _logger.debug('Clearing previously set environment variable "SAS_ODF".')
-                del os.environ['SAS_ODF']
-            if 'SAS_CCF' in os.environ:
-                _logger.debug('Clearing previously set environment variable "SAS_CCF".')
-                del os.environ['SAS_CCF']
+
+        Exit = False
+        has_odf  = os.path.exists(self.odf_dir)
+        has_pps  = os.path.exists(self.pps_dir)
+        has_work = os.path.exists(self.work_dir)
+
+        if not os.path.exists(self.obs_dir):
+            Exit = True
+            _logger.info(f'obs_dir not found at {self.obs_dir}. User must download data!')
             _logger.debug('Exiting _set_obsid, obs_dir does not exist.')
-            return
 
-        has_odf  = os.path.exists(self._odf_dir)
-        has_pps  = os.path.exists(self._pps_dir)
-        has_work = os.path.exists(self._work_dir)
-
-        if not (has_odf or has_pps):
+        if not Exit and not (has_odf or has_pps):
+            Exit = True
             _logger.info('Neither ODF nor PPS directories found! User must download data!')
+            _logger.debug('Exiting _set_obsid, neither odf_dir nor pps_dir directories exist.')
+
+        if Exit:
             if 'SAS_ODF' in os.environ:
                 _logger.debug('Clearing previously set environment variable "SAS_ODF".')
                 del os.environ['SAS_ODF']
             if 'SAS_CCF' in os.environ:
                 _logger.debug('Clearing previously set environment variable "SAS_CCF".')
                 del os.environ['SAS_CCF']
-            _logger.debug('Exiting _set_obsid, neither odf_dir nor pps_dir directories exist.')
             return
             
         if not has_work:
@@ -147,33 +170,30 @@ class _Base:
         # Populate File Lists and Initial SAS_ODF
         # ---------------------------------------------------------
         if has_odf:
-            _logger.info(f'odf_dir found at {self._odf_dir}.')
-            os.environ['SAS_ODF'] = self._odf_dir
+            _logger.info(f'odf_dir found at {self.odf_dir}.')
+            self._odf_dir._set_environ_variable('SAS_ODF', force = True)
             self._files['ODF'] = self._get_list_of_ODF_files()
             
         if has_pps:
-            _logger.info(f'pps_dir found at {self._pps_dir}.')
+            _logger.info(f'pps_dir found at {self.pps_dir}.')
             self._files['PPS'] = self._get_list_of_PPS_files()
 
         if has_work:
-            _logger.info(f'work_dir found at {self._work_dir}.')
+            _logger.info(f'work_dir found at {self.work_dir}.')
             self._files['work'] = self._get_list_of_work_files()
 
         # ---------------------------------------------------------
         # Search for Calibration and Summary Files
         # ---------------------------------------------------------
-        _logger.info(f'Searching {self._obs_dir} for ccf.cif and *SUM.SAS files...')
+        _logger.info(f'Searching {self.obs_dir} for ccf.cif and *SUM.SAS files...')
 
         # Find and set CCF
-        self._get_cal_ind()
-        if self._files.get('sas_ccf'):
-            os.environ['SAS_CCF'] = self._files['sas_ccf']
-            _logger.info(f"SAS_CCF = {self._files['sas_ccf']}")
+        if self._check_for_ccf_cif():
+            _logger.info(f"SAS_CCF = {self.ccf_cif}")
 
         # Find and set SUM.SAS (Overwrites SAS_ODF if found)
-        if self._get_SUM_SAS():
-            os.environ['SAS_ODF'] = self._files['sas_odf']
-            _logger.info(f"SAS_ODF = {self._files['sas_odf']}")
+        if self._check_for_SUM_SAS():
+            _logger.info(f"SAS_ODF = {self.sas_odf}")
 
         # ---------------------------------------------------------
         # Check for Event Lists and Spectra
@@ -185,8 +205,8 @@ class _Base:
         # Finalize
         # ---------------------------------------------------------
         if has_work:
-            os.chdir(self._work_dir)
-            _logger.info(f'Changed to work_dir: {self._work_dir}')
+            os.chdir(self.work_dir)
+            _logger.info(f'Changed to work_dir: {self.work_dir}')
         _logger.debug('Exiting _set_obsid, success!')
 
         return
@@ -197,80 +217,84 @@ class _Base:
         return self._obsid
 
     def _get_data_dir(self):
-        return self._data_dir
+        return self._data_dir._link
     def _set_data_dir(self, value):
-        if isinstance(value, pathlib.PosixPath):
-            value = str(value)
-        if not os.path.exists(value):
-            try:
-                os.makedirs(value, exist_ok=True)
-            except Exception as e:
-                raise ValueError(f"Cannot create directory: {e}") from e
-        self._data_dir = value
+        self._data_dir._make_dir(value)
+        self._data_dir._user_set = True
     data_dir = property(_get_data_dir, _set_data_dir,
                 doc="""Path to the base data directory.""")
 
     def _get_obs_dir(self):
-        return self._obs_dir
+        return self._obs_dir._link
     def _set_obs_dir(self, value):
-        if isinstance(value, pathlib.PosixPath):
-            value = str(value)
-        if not os.path.exists(value):
-            try:
-                os.makedirs(value, exist_ok=True)
-            except Exception as e:
-                raise ValueError(f"Cannot create directory: {e}") from e
-        self._obs_dir = value
-        self._set_data_sub_dirs()
+        self._obs_dir._make_dir(value)
+        self._obs_dir._user_set = True
+        self._set_obs_sub_dirs(set_obs_dir=False)
     obs_dir = property(_get_obs_dir, _set_obs_dir,
-                doc="""Path to the observation data directory,
-                by default 'data_dir/obsid'.""")
+                       doc="""Path to the observation data directory,
+                       by default 'data_dir/obsid'.""")
 
     def _get_odf_dir(self):
-        return self._odf_dir
+        return self._odf_dir._link
     def _set_odf_dir(self, value):
-        if isinstance(value, pathlib.PosixPath):
-            value = str(value)
-        if not os.path.exists(value):
-            try:
-                os.makedirs(value, exist_ok=True)
-            except Exception as e:
-                raise ValueError(f"Cannot create directory: {e}") from e
-        self._odf_dir = value
+        path, filename = path_and_filename(value)
+        self._odf_dir._filename = filename
+        self._odf_dir._path     = path
+        if not filename:
+            self._odf_dir._make_dir()
+        self._odf_dir._user_set = True
     odf_dir = property(_get_odf_dir, _set_odf_dir,
                 doc="""Path to the directory containing the ODF data products,
                 by default 'obs_dir/ODF'.""")
 
+    def _get_sas_odf(self):
+        return self._sas_odf._link
+    def _set_sas_odf(self, value):
+        path, filename = path_and_filename(value)
+        self._sas_odf._filename = filename
+        self._sas_odf._path     = path
+        if not filename:
+            self._sas_odf._make_dir()
+        self._sas_odf._set_environ_variable('SAS_ODF', force = True)
+        self._sas_odf._user_set = True
+    sas_odf = property(_get_sas_odf, _set_sas_odf,
+                doc="""Path to the *SUM.SAS file or the odf_dir.""")
+
     def _get_pps_dir(self):
-        return self._pps_dir
+        return self._pps_dir._link
     def _set_pps_dir(self, value):
-        if isinstance(value, pathlib.PosixPath):
-            value = str(value)
-        if not os.path.exists(value):
-            try:
-                os.makedirs(value, exist_ok=True)
-            except Exception as e:
-                raise ValueError(f"Cannot create directory: {e}") from e
-        self._pps_dir = value
+        path, filename = path_and_filename(value)
+        self._pps_dir._filename = filename
+        self._pps_dir._path     = path
+        self._pps_dir._make_dir()
+        self._pps_dir._user_set = True
     pps_dir = property(_get_pps_dir, _set_pps_dir,
                 doc="""Path to the directory containing the PPS data products,
                 by default 'obs_dir/PPS'.""")
 
     def _get_work_dir(self):
-        return self._work_dir
+        return self._work_dir._link
     def _set_work_dir(self, value):
-        if isinstance(value, pathlib.PosixPath):
-            value = str(value)
-        if not os.path.exists(value):
-            try:
-                os.makedirs(value, exist_ok=True)
-            except Exception as e:
-                raise ValueError(f"Cannot create directory: {e}") from e
-        self._work_dir = value
+        path, filename = path_and_filename(value)
+        self._work_dir._filename = filename
+        self._work_dir._path     = path
+        self._work_dir._make_dir()
+        self._work_dir._user_set = True
     work_dir = property(_get_work_dir, _set_work_dir,
                 doc="""Path to the directory containing the SAS generated data 
                 products, by default 'obs_dir/work'.""")
     
+    def _get_ccf_cif(self):
+        return self._ccf_cif._link
+    def _set_ccf_cif(self, value):
+        path, filename = path_and_filename(value)
+        self._ccf_cif._filename = filename
+        self._ccf_cif._path     = path
+        self._ccf_cif._set_environ_variable('SAS_CCF', force = True)
+        self._ccf_cif._user_set = True
+    ccf_cif = property(_get_ccf_cif, _set_ccf_cif,
+              doc="""Path to the calibration index file.""")
+
     def get_PPS_product_filenames(self,
                                   pattern_dict: dict, 
                                   list_of_files: list | None = None):
@@ -407,9 +431,9 @@ class _Base:
         inst_list = ['EPN','EMOS1','EMOS2','RGS1','RGS2']
         for key in file_keys: self._files[key] = []
 
-        event_lists = glob.glob(self._obs_dir+'/**/*Evts.ds', recursive=True) + \
-                      glob.glob(self._obs_dir+'/**/*EVLI*', recursive=True)   + \
-                      glob.glob(self._obs_dir+'/**/*EVENLI*', recursive=True)
+        event_lists = glob.glob(self.obs_dir+'/**/*Evts.ds', recursive=True) + \
+                      glob.glob(self.obs_dir+'/**/*EVLI*', recursive=True)   + \
+                      glob.glob(self.obs_dir+'/**/*EVENLI*', recursive=True)
 
         for filename in event_lists:
             file = os.path.abspath(filename)
@@ -466,7 +490,7 @@ class _Base:
         inst_list = ['RGS1','RGS2']
         for key in file_keys: self._files[key] = []
 
-        spectra = glob.glob(self._obs_dir+'/**/*RSPEC*', recursive=True)
+        spectra = glob.glob(self.obs_dir+'/**/*RSPEC*', recursive=True)
 
         for filename in spectra:
             file = os.path.abspath(filename)
@@ -491,96 +515,92 @@ class _Base:
         _logger.debug('Exiting _find_rgs_spectra_files')
         return
     
-    def _get_cal_ind(self):
+    def _check_for_ccf_cif(self) -> bool:
         """
         Checks for the calibration index file (ccf.cif). If it exists, 
-        inserts file name in 'files' dict.
-
-        Returns
-        -------
-        str
-            Filename and path of the calibration index file.
-        """
-        _logger.debug('Entering _get_cal_ind')
-
-        # Looking for calibration index file (ccf.cif or CALIND).
-        self._files['sas_ccf'] = None
-        ccfcif_list = glob.glob(self._obs_dir+'/**/*ccf.cif', recursive=True)
-        if len(ccfcif_list) > 0:
-            _logger.info(f'Found ccf.cif file in {ccfcif_list[0]}.')
-            self._files['sas_ccf'] = ccfcif_list[0]
-        else:
-            _logger.debug('No ccf.cif file found. Searching for CALIND file.')
-            calind_list = glob.glob(self._obs_dir+'/**/*OBX*CALIND*.FTZ', recursive=True)
-            if len(calind_list) > 0:
-                _logger.info(f'Found CALIND file in {calind_list[0]}.')
-                self._files['sas_ccf'] = calind_list[0]
-            else:
-                _logger.info('Neither ccf.cif nor CALIND files found!')
-
-        _logger.debug('Exiting _get_cal_ind')
-        return self._files['sas_ccf']
-    
-    def _get_SUM_SAS(self,user_defined_file: str = None) -> bool:
-        """
-        Checks for the SUM.SAS file.
-
-        Parameters
-        ----------
-        user_defined_file : str, optional
-            Filename and path of the SUM.SAS file, checks if it is valid. 
-            By default it will search the obs_dir for the SUM.SAS file.
+        inserts file name in self.ccf_cif.
 
         Returns
         -------
         bool
-            Returns True if the SUM.SAS file is found.
+            Whether or not the file was found.
         """
-        _logger.debug('Entering _get_SUM_SAS')
 
-        if user_defined_file is not None:
-            _logger.info(f'Checking file path given by user: {user_defined_file}')
-            if os.path.exists(user_defined_file):
-                self._files['sas_odf'] = user_defined_file
-                _logger.info('{0} is present'.format(self._files['sas_odf']))
-            else:
-                _logger.error('User provided file does not exist!')
-                _logger.error(f'File provided by user: {user_defined_file}')
-                return False
+        # Looking for calibration index file (ccf.cif or CALIND).
+        ccf_cif_file = None
+        ccfcif_list = glob.glob(self.obs_dir+'/**/*ccf.cif', recursive=True)
+        if len(ccfcif_list) > 0:
+            _logger.info(f'Found ccf.cif file in {ccfcif_list[0]}.')
+            ccf_cif_file = ccfcif_list[0]
         else:
-            _logger.debug('Searching for *SUM.SAS file.')
-            sum_sas_file = glob.glob(self._obs_dir+'/**/*SUM.SAS', recursive=True)
-            if sum_sas_file:
-                self._files['sas_odf'] = sum_sas_file[0]
-                _logger.info('{0} is present'.format(self._files['sas_odf']))
+            _logger.debug('No ccf.cif file found. Searching for CALIND file.')
+            calind_list = glob.glob(self.obs_dir+'/**/*OBX*CALIND*.FTZ', recursive=True)
+            if len(calind_list) > 0:
+                _logger.info(f'Found CALIND file in {calind_list[0]}.')
+                ccf_cif_file = calind_list[0]
             else:
-                _logger.info('*SUM.SAS file not found.')
-                return False
-        
-        # Check that the SUM.SAS file PATH keyword points to a real ODF directory
-        with open(self._files['sas_odf']) as inf:
-            lines = inf.readlines()
-            for line in lines:
-                if 'PATH' in line:
-                    key, path = line.split()
-                    if not os.path.exists(path):
-                        _logger.error(f'Summary file PATH {path} does not exist. Rerun basic_setup with overwrite=True.')
-                        print(f'\nSummary file PATH {path} does not exist. \n\n>>>>Rerun basic_setup with overwrite=True.')
-                        return False
-                    MANIFEST = glob.glob(os.path.join(path, 'MANIFEST*'))
-                    if len(MANIFEST) == 0:
-                        _logger.error(f'Missing MANIFEST file in {path}. Missing ODF components? Rerun basic_setup with overwrite=True.')
-                        print(f'\nMissing MANIFEST file in {path}. Missing ODF components? \n\n>>>>Rerun basic_setup with overwrite=True.')
-                        return False
+                _logger.info('Neither ccf.cif nor CALIND files found!')
 
-        _logger.debug('Exiting _get_SUM_SAS')
-        return True
+        if ccf_cif_file:
+            path, filename = path_and_filename(ccf_cif_file)
+            self._ccf_cif._filename = filename
+            self._ccf_cif._path     = path
+            self._ccf_cif._set_environ_variable('SAS_CCF', force = True)
+            return True
+        else:
+            return False
     
-    def _set_data_dir(self, data_dir = None):
+    def _check_for_SUM_SAS(self) -> bool:
+        """
+        Checks for the *SUM.SAS file. If it exists, inserts file name in 
+        self.sas_odf.
+
+        Returns
+        -------
+        bool
+            Returns True if the *SUM.SAS file is found.
+        """
+
+        Exists = False
+
+        _logger.debug('Searching for *SUM.SAS file.')
+        sum_sas_file = glob.glob(self.obs_dir+'/**/*SUM.SAS', recursive=True)
+        if sum_sas_file:
+            sum_sas_file = sum_sas_file[0]
+            _logger.info(f'{sum_sas_file} is present.')
+            Exists = True
+            # Check that the SUM.SAS file PATH keyword points to a real ODF directory
+            with open(sum_sas_file) as inf:
+                lines = inf.readlines()
+                for line in lines:
+                    if 'PATH' in line:
+                        key, path = line.split()
+                        if not os.path.exists(path):
+                            _logger.error(f'Summary file PATH {path} does not exist. Rerun basic_setup with overwrite=True.')
+                            print(f'\nSummary file PATH {path} does not exist. \n\n>>>>Rerun basic_setup with overwrite=True.')
+                            Exists = False
+                        MANIFEST = glob.glob(os.path.join(path, 'MANIFEST*'))
+                        if len(MANIFEST) == 0:
+                            _logger.error(f'Missing MANIFEST file in {path}. Missing ODF components? Rerun basic_setup with overwrite=True.')
+                            print(f'\nMissing MANIFEST file in {path}. Missing ODF components? \n\n>>>>Rerun basic_setup with overwrite=True.')
+                            Exists = False
+        else:
+            _logger.info('*SUM.SAS file not found.')
+        
+        if Exists:
+            path, filename = path_and_filename(sum_sas_file)
+            self._sas_odf._filename = filename
+            self._sas_odf._path     = path
+            self._sas_odf._set_environ_variable('SAS_ODF', force = True)
+            return True
+        else:
+            return False
+    
+    def _config_data_dir(self, data_dir = None):
         """
         Sets the data_dir using the following hierarchy:
             1. data_dir passed into this function
-            2. self._data_dir: previously validated data_dir
+            2. self.data_dir: previously validated data_dir
             2. data_dir from config file
             3. cwd
 
@@ -591,14 +611,17 @@ class _Base:
         data_dir : str
             Sets the data directory.
         """
-        _logger.debug('Entered _set_data_dir')
+        _logger.debug('Entered _config_data_dir')
 
-        if not hasattr(self, '_data_dir'): self._data_dir = None
+        if hasattr(self, '_data_dir'): 
+            curr_data_dir = self.data_dir
+        else:
+            curr_data_dir = None
 
         # ---------------------------------------------------------
         # 1 & 2. Priority: Function argument -> Instance attribute
         # ---------------------------------------------------------
-        target_dir = data_dir or self._data_dir
+        target_dir = data_dir or curr_data_dir
 
         # ---------------------------------------------------------
         # 3 & 4. Fallback: Config file -> Current Working Directory
@@ -622,57 +645,48 @@ class _Base:
         # ---------------------------------------------------------
         # Path Resolution and Directory Creation
         # ---------------------------------------------------------
-        # os.path.abspath natively handles relative paths, './', and absolute paths
-        self._data_dir = os.path.abspath(target_dir)
+        self._data_dir = _gxfo(os.path.abspath(target_dir))
 
         # Safely create the directory (and any necessary parent directories)
-        if not os.path.isdir(self._data_dir):
-            _logger.info(f'{self._data_dir} does not exist. Creating it!')
-            os.makedirs(self._data_dir, exist_ok=True)
+        if not os.path.isdir(self.data_dir):
+            _logger.info(f'{self.data_dir} does not exist. Creating it!')
+            self._data_dir._make_dir()
 
-        _logger.info(f'Data directory = {self._data_dir}')
-        _logger.debug('Exiting _set_data_dir')
+        _logger.info(f'Data directory = {self.data_dir}')
+        _logger.debug('Exiting _config_data_dir')
 
         return
     
-    def _set_data_sub_dirs(self, create = False):
+    def _set_obs_sub_dirs(self, set_obs_dir = True):
         """
         Sets obs_dir, odf_dir, pps_dir, and work_dir. 
-        If create = True then the directories will be created.
-
-        Parameters
-        ----------
-        create : bool, optional
-            Flag to create directories, by default False.
         """
 
-        # ---------------------------------------------------------
-        # Set Paths
-        # ---------------------------------------------------------
+        if set_obs_dir:
+            self._obs_dir  = _gxfo(os.path.join(self.data_dir, self._obsid))
+            _logger.debug(f'Observation directory set: {self.obs_dir}')
+
+        self._odf_dir  = _gxfo(os.path.join(self.obs_dir, 'ODF'))
+        self._pps_dir  = _gxfo(os.path.join(self.obs_dir, 'PPS'))
+
         work_dir_name = sas_cfg.get_setting('work_dir_name')
-        self._obs_dir  = os.path.join(self._data_dir, self._obsid)
-        self._odf_dir  = os.path.join(self._obs_dir, 'ODF')
-        self._pps_dir  = os.path.join(self._obs_dir, 'PPS')
-        self._work_dir = os.path.join(self._obs_dir, work_dir_name)
+        self._work_dir = _gxfo(os.path.join(self.obs_dir, work_dir_name))
 
-        # ---------------------------------------------------------
-        # Create Directories
-        # ---------------------------------------------------------
+        _logger.debug(f'ODF directory set: {self.odf_dir}')
+        _logger.debug(f'PPS directory set: {self.pps_dir}')
+        _logger.debug(f'Work directory set: {self.work_dir}')
 
-        if create:
-            os.makedirs(self._obs_dir, exist_ok=True)
-            os.makedirs(self._odf_dir, exist_ok=True)
-            os.makedirs(self._pps_dir, exist_ok=True)
-            os.makedirs(self._work_dir, exist_ok=True)
-            _logger.debug(f'Observation directory created: {self._obs_dir}')
-            _logger.debug(f'ODF directory created: {self._odf_dir}')
-            _logger.debug(f'PPS directory created: {self._pps_dir}')
-            _logger.debug(f'Work directory created: {self._work_dir}')
-        else:
-            _logger.debug(f'Observation directory set: {self._obs_dir}')
-            _logger.debug(f'ODF directory set: {self._odf_dir}')
-            _logger.debug(f'PPS directory set: {self._pps_dir}')
-            _logger.debug(f'Work directory set: {self._work_dir}')
+        return
+
+    def _create_obs_sub_dirs(self):
+        """
+        Creates the obs_dir, odf_dir, pps_dir, and work_dir. 
+        """
+
+        self._obs_dir._make_dir()
+        self._odf_dir._make_dir()
+        self._pps_dir._make_dir()
+        self._work_dir._make_dir()
 
         return
 
@@ -714,7 +728,7 @@ class _Base:
         self._tasklogdir = tasklogdir
         self._output_to_file = output_to_file
 
-    def _set_repo(self,repo):
+    def _set_repo(self, repo = None):
         """
         Validates the download repository to use. If repo is 'None' then pysas 
         will use the repo value from the config file.
@@ -725,13 +739,8 @@ class _Base:
 
         Parameters
         ----------
-        repo : str
-            The repo to use for downloading files.
-
-        Returns
-        -------
-        str
-            The validated repo.
+        repo : str, optional
+            The repo to use for downloading files, by default None.
 
         Raises
         ------
@@ -739,59 +748,28 @@ class _Base:
             Download repository not recognized.
         """
 
+        if hasattr(self, 'repo'): 
+            curr_repo = self.repo
+        else:
+            curr_repo = None
+
+        target_repo = repo or curr_repo
+
         # Set repo from config file (default 'esa')
         _logger.debug(f'Checking repo: {repo}')
-        if repo is None:
-            repo = sas_cfg.get_setting('repo')
+        if not target_repo:
+            self.repo = sas_cfg.get_setting('repo')
             _logger.debug(f'repo from config: {repo}')
-            return repo
+            return
         else:
-            if repo.lower() not in repo_opts:
+            self.repo = target_repo
+            if self.repo.lower() not in repo_opts:
                 _logger.error('Download repository not recognized!')
-                raise ValueError(f'Download repository {repo} not recognized. '\
+                raise ValueError(f'Download repository {self.repo} not recognized. '\
                                  f'Allowed Options for repo are {repo_opts}.')
-                return
             else:
-                _logger.info(f'Will download data from {repo}.')
-            return repo
-    
-    def _check_for_ccf_cif(self):
-        """
-        Checks if the ccf.cif file exists.
-
-        Returns
-        -------
-        bool
-            Whether or not the ccf.cif file was found.
-        """
-        exists = False
-
-        # Check if ccf.cif file exists.
-        for path, directories, files in os.walk(self._obs_dir):
-            for file in files:
-                if 'ccf.cif' in file:
-                    if os.path.exists(os.path.join(path,file)):
-                        exists = True
-        return exists
-    
-    def _check_for_SUM_SAS(self):
-        """
-        Checks if the the SUM.SAS file exists.
-
-        Returns
-        -------
-        bool
-            Whether or not the SUM.SAS file was found.
-        """
-        exists = False
-
-        # Looking for *SUM.SAS file.
-        for path, directories, files in os.walk(self._obs_dir):
-            for file in files:
-                if 'SUM.SAS' in file:
-                    if os.path.exists(os.path.join(path,file)):
-                        exists = True
-        return exists
+                _logger.info(f'Will download data from {self.repo}.')
+            return
     
     def _check_for_manifest(self,return_file_name: bool = False):
         """
@@ -810,7 +788,7 @@ class _Base:
 
         exists = False
 
-        MANIFEST = glob.glob(self._obs_dir+'/**/*MANIFEST*', recursive=True)
+        MANIFEST = glob.glob(self.obs_dir+'/**/*MANIFEST*', recursive=True)
         if len(MANIFEST) > 0:
             if os.path.exists(MANIFEST[0]): 
                 exists = True
@@ -831,8 +809,8 @@ class _Base:
             List of all files in the odf_dir.
         """
         file_list = []
-        if os.path.exists(self._odf_dir):
-            file_list = glob.glob(self._odf_dir+'/*')
+        if os.path.exists(self.odf_dir):
+            file_list = glob.glob(self.odf_dir+'/*')
 
         return file_list
     
@@ -846,12 +824,12 @@ class _Base:
             List of all files in the pps_dir.
         """
         file_list = []
-        if os.path.exists(self._pps_dir):
-            file_list = glob.glob(self._pps_dir+'/*')
+        if os.path.exists(self.pps_dir):
+            file_list = glob.glob(self.pps_dir+'/*')
         
         # Remove 'index.html' from the list if present.
         try:
-            file_list.remove(os.path.join(self._pps_dir,'index.html'))
+            file_list.remove(os.path.join(self.pps_dir,'index.html'))
         except ValueError:
             pass
 
@@ -867,8 +845,8 @@ class _Base:
             List of all files in the work_dir.
         """
         file_list = []
-        if os.path.exists(self._work_dir):
-            file_list = glob.glob(self._work_dir+'/*')
+        if os.path.exists(self.work_dir):
+            file_list = glob.glob(self.work_dir+'/*')
 
         return file_list
     
@@ -990,7 +968,6 @@ class ObsID(_Base):
         return self._files        
 
     def basic_setup(self, 
-                    data_dir: str     = None,
                     repo: str         = None,
                     overwrite: bool   = False,
                     rerun: bool       = False,
@@ -1022,9 +999,6 @@ class ObsID(_Base):
 
         Parameters
         ----------
-        data_dir : str, optional
-            Data directory. Defaults to the current directory or set by 
-            sas_config file.
         repo : str, optional
             Which repository to use to download data. Accepted values are, 
             'ESA' (data from the XSA), 
@@ -1075,11 +1049,14 @@ class ObsID(_Base):
 
         _logger.debug('Starting basic_setup')
         # Set data_dir and sub dirs
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
+        data_dir = kwargs.get('data_dir', None)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
 
         # Deal with the rest of the inputs.
-        self.repo = self._set_repo(repo)
+        if repo: 
+            self._set_repo(repo)
 
         # Checking LHEASOFT, SAS_DIR and SAS_CCFPATH
         lheasoft = os.environ.get('LHEASOFT')
@@ -1103,28 +1080,25 @@ class ObsID(_Base):
         else:
             _logger.info(f'SAS_CCFPATH = {sas_ccfpath}')
         
-        os.chdir(self._data_dir)
-        _logger.info(f'Changed directory to {self._data_dir}')
+        os.chdir(self.data_dir)
+        _logger.info(f'Changed directory to {self.data_dir}')
         if self._output_to_terminal:
             print(f'''
 
             Starting SAS session
 
-            Data directory = {self._data_dir}
+            Data directory = {self.data_dir}
 
             ''')
 
         # Download the data
         _logger.debug('Call download_ODF_data')
-        self.download_ODF_data(repo             = self.repo,
-                               data_dir         = self._data_dir,
-                               overwrite        = overwrite,
+        self.download_ODF_data(overwrite        = overwrite,
                                proprietary      = kwargs.get('proprietary', False),
                                credentials_file = kwargs.get('credentials_file', None),
                                encryption_key   = kwargs.get('encryption_key', None))
 
-        # Clean up if overwrite=True
-        self._set_data_sub_dirs(create=True)
+        self._create_obs_sub_dirs()
 
         verbosity     = kwargs.get('verbosity', None)
         old_verbosity = None
@@ -1137,9 +1111,9 @@ class ObsID(_Base):
 
         # Calibrate ODF data
         _logger.debug('Call calibrate_odf')
-        self.calibrate_odf(obs_dir        = self._obs_dir,
-                           sas_ccf        = kwargs.get('sas_ccf', None),
-                           sas_odf        = kwargs.get('sas_odf', None),
+        self.calibrate_odf(odf_dir        = kwargs.get('odf_dir', None),
+                           ccf_cif        = kwargs.get('sas_ccf', None),
+                           sum_sas        = kwargs.get('sas_odf', None),
                            cifbuild_opts  = kwargs.get('cifbuild_opts', {}),
                            odfingest_opts = kwargs.get('odfingest_opts', {}),
                            recalibrate    = recalibrate)
@@ -1194,9 +1168,10 @@ class ObsID(_Base):
         return
     
     def calibrate_odf(self,
-                      obs_dir: str | Path  = None,
-                      sas_ccf: str | Path  = None,
-                      sas_odf: str | Path  = None,
+                      obs_dir: str = None,
+                      odf_dir: str = None,
+                      ccf_cif: str = None,
+                      sum_sas: str = None,
                       cifbuild_opts: dict  = {},
                       odfingest_opts: dict = {},
                       recalibrate: bool    = False):
@@ -1212,14 +1187,17 @@ class ObsID(_Base):
 
         Parameters
         ----------
-        obs_dir : str | Path, optional
+        obs_dir : str, optional
             Path to the obs directory. By default will use the obs_dir in the 
-            default data_dir.
-        sas_ccf : str | Path, optional
-            Path to the Calibration Configuration File (ccf.cif). Defaults to 
-            None.
-        sas_odf : str | Path, optional
-            Path to the SUM.SAS file. Defaults to None.
+            default data_dir (data_dir/obsid).
+        odf_dir : str, optional
+            The directory with the ODF files. By default will search the obs_dir
+            for the ODF directory (obs_dir/ODF).
+        ccf_cif : str, optional
+            Path to the Calibration Configuration File (ccf.cif). 
+            Defaults to None.
+        sum_sas : str, optional
+            Path to the *SUM.SAS file. Defaults to None.
         cifbuild_opts : dict, optional
             Additional keyword options passed to the SAS `cifbuild` task.
             Defaults to an empty dictionary.
@@ -1234,131 +1212,97 @@ class ObsID(_Base):
         Raises
         ------
         IsADirectoryError
-            Observation directory: {self._obs_dir} does not exist.
+            Observation directory: {self.obs_dir} does not exist.
         FileNotFoundError
             ODF directory and files not found.
         """
 
-        # Set data_dir and sub dirs
-        self._set_data_dir()
-        self._set_data_sub_dirs()
+        # Check obs_dir passed in by user
+        if obs_dir and not os.path.isdir(obs_dir):
+            _logger.error(f'Observation directory: {obs_dir} provided '\
+                           'by the user does not exist!')
+            raise IsADirectoryError(f'Observation directory: {obs_dir} '\
+                                     'does not exist!')
+        elif obs_dir:
+            _logger.debug(f'User set obs_dir: {obs_dir}')
+            self.obs_dir = obs_dir
 
-        # If user passes in obs_dir
-        if obs_dir is not None:
-            self._obs_dir = obs_dir
-            _logger.debug(f'Setting obs_dir: {self._obs_dir}')
-            # Check if obs_dir exists. If not then raise an Exception.
-            if not os.path.isdir(self._obs_dir):
-                _logger.error(f'Observation directory: {self._obs_dir} does '\
-                                'not exist!')
-                print(f'Error! Observation directory: {self._obs_dir} does not '\
-                    'exist!')
-                print('Please provide the path to the observation directory \n '\
-                    'using the input obs_dir=path/to/obs/dir/.')
-                raise IsADirectoryError(f'Observation directory: {self._obs_dir} '\
-                                        'does not exist!')
+        self._create_obs_sub_dirs()
 
-        _logger.info(f'Observation directory = {self._obs_dir}')
+        _logger.info(f'Observation directory = {self.obs_dir}')
 
-        # Deal with the rest of the inputs.
-        self._files['sas_ccf'] = sas_ccf
-        self._files['sas_odf'] = sas_odf
+        if odf_dir and not os.path.isdir(odf_dir):
+            _logger.error(f'ODF directory: {odf_dir} provided '\
+                           'by the user does not exist!')
+            raise IsADirectoryError(f'ODF directory: {odf_dir} does not exist!')
+        elif odf_dir:
+            _logger.debug(f'User set odf_dir: {odf_dir}')
+            self.odf_dir = odf_dir
+        
         if cifbuild_opts is None: cifbuild_opts = {}
         self.cifbuild_opts = cifbuild_opts
         _logger.debug(f'cifbuild_opts = {cifbuild_opts}')
         if odfingest_opts is None: odfingest_opts = {}
         self.odfingest_opts = odfingest_opts
         _logger.debug(f'odfingest_opts = {odfingest_opts}')
-        
-        os.chdir(self._obs_dir)
-        _logger.info(f'calibrate_odf: Changed directory to {self._obs_dir}')
 
         # Runs calibration if recalibrate = True. Default recalibrate = False
         # Else, looks for ccf.cif and *SUM.SAS files.
         # If ccf.cif and *SUM.SAS files are not found then will run calibration.
         
         if recalibrate:
-            if os.path.exists(self._odf_dir):
-                # odf_dir exists
-                if len(os.listdir(self._odf_dir)) != 0:
-                    # If files exist in odf_dir
-                    _logger.debug('Run calibration')
-                    self._run_calibration(cifbuild_opts,odfingest_opts)
-                else:
-                    _logger.error('ODF directory and files not found!')
-                    print('ODF directory and files not found! Try downloading '\
-                          'data again.')
-                    raise FileNotFoundError('ODF directory and files not '\
-                                            'found!')
+            # Check if ODF files exist.
+            if len(os.listdir(self.odf_dir)) == 0:
+                _logger.error('No files found in ODF directory!')
+                print('No files found in ODF directory! Try downloading '\
+                        'data again.')
+                raise FileNotFoundError('ODF files not found!')
+            _logger.debug('Run calibration')
+            self._run_calibration(cifbuild_opts,odfingest_opts)
             # No need for further checks recalibration run. Return control to 
             # calling function.
             return
         else:
             ccf_exists = False
             SUM_exists = False
-            _logger.info(f'Searching {self._obs_dir} for ccf.cif and '\
-                              '*SUM.SAS files ...')
+
+            # User provided ccf.cif file.
+            if ccf_cif and not os.path.exists(ccf_cif):
+                _logger.error(f'ccf.cif file {odf_dir} provided by the user does not exist!')
+            elif ccf_cif:
+                self.ccf_cif = ccf_cif
+                ccf_exists   = True
 
             # Looking for ccf.cif file.
-            if self._files['sas_ccf'] is None:
-                # _get_cal_ind should set self._files['sas_ccf'] if file is found.
-                _ = self._get_cal_ind()
+            if not ccf_exists:
+                _logger.info(f'Searching for ccf.cif file ...')
+                ccf_exists = self._check_for_ccf_cif()
                 # Will only accept locally generated calibration files. 
                 # No PPS CALIND file accepted.
-                if (self._files['sas_ccf'] is not None and 
-                'ccf.cif' in self._files['sas_ccf']): ccf_exists = True
-            else:
-                # Check if ccf.cif file path given by user exists.
-                try:
-                    os.path.exists(self._files['sas_ccf'])
-                    _logger.info('{0} is '\
-                    'present'.format(self._files['sas_ccf']))
+                if ccf_exists and 'ccf.cif' in self.ccf_cif:
                     ccf_exists = True
-                except FileExistsError:
-                    # The only way to get this error is if the user provided a 
-                    # bad filename or path.
-                    _logger.error('File {0} not present! Please check if '\
-                    'path is correct!'.format(self._files['sas_ccf']))
-                    print('File {0} not present! Please check if path is '\
-                    'correct!'.format(self._files['sas_ccf']))
-                    sys.exit(1)
-            
+                else:
+                    ccf_exists = False
+
+            # User provided *SUM.SAS file.
+            if sum_sas and not os.path.exists(sum_sas):
+                _logger.error(f'*SUM.SAS file {sum_sas} provided by the user does not exist!')
+            elif ccf_cif:
+                self.sas_odf = sum_sas
+                SUM_exists   = True
+
             # Looking for *SUM.SAS file.
-            if self._files['sas_odf'] is None:
-                SUM_exists = self._get_SUM_SAS()                    
-            else:
-                # Check if *SUM.SAS file path given by user exists.
-                try:
-                    SUM_exists = self._get_SUM_SAS(user_defined_file = 
-                                                  self._files['sas_odf'])
-                    if SUM_exists:
-                        _logger.info('{0} is '\
-                        'present'.format(self._files['sas_odf']))
-                except FileExistsError:
-                    # The only way to get this error is if the user provided a 
-                    # bad filename or path.
-                    _logger.error('File {0} not present! Please check if ' \
-                    'path is correct!'.format(self._files['sas_odf']))
-                    print('File {0} not present! Please check if path is ' \
-                    'correct!'.format(self._files['sas_odf']))
-                    sys.exit(1)
+            if not SUM_exists:
+                _logger.info(f'Searching for *SUM.SAS file ...')
+                SUM_exists = self._check_for_SUM_SAS()
 
             if ccf_exists and SUM_exists:
-                # Set 'SAS_CCF' enviroment variable.
-                os.environ['SAS_CCF'] = self._files['sas_ccf']
-                _logger.info('SAS_CCF = {0}'.format(self._files['sas_ccf']))
-
-                # Set 'SAS_ODF' enviroment variable.
-                os.environ['SAS_ODF'] = self._files['sas_odf']
-                _logger.info('SAS_ODF = {0}'.format(self._files['sas_odf']))
+                _logger.info(f'SAS_CCF = {self.ccf_cif}')
+                _logger.info(f'SAS_ODF = {self.sas_odf}')
             else:
                 # If either the ccf.cif or *SUM.SAS files are not present, 
                 # then run calibration.
                 self._run_calibration(cifbuild_opts,odfingest_opts) 
-            
-            # Set 'SAS_ODF' enviroment variable.
-            os.environ['SAS_ODF'] = self._files['sas_odf']
-            _logger.info('SAS_ODF = {0}'.format(self._files['sas_odf']))
 
             self.get_active_instruments()
 
@@ -1420,41 +1364,43 @@ class ObsID(_Base):
         """
         
         # Set data_dir and sub dirs
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
 
-        self.repo = self._set_repo(repo)
+        if repo: 
+            self._set_repo(repo)
 
         # Checks if obs_dir exists. 
         # Removes it if overwrite = True. Default overwrite = False.
         call_download_data = True
-        if os.path.exists(self._obs_dir):
+        if os.path.exists(self.obs_dir):
             _logger.info(f'Existing directory for {self._obsid} found ...')
             if overwrite:
                 # If obs_dir exists and overwrite = True then remove obs_dir.
-                _logger.info(f'Removing existing directory {self._obs_dir} ...')
-                shutil.rmtree(self._obs_dir)
+                _logger.info(f'Removing existing directory {self.obs_dir} ...')
+                shutil.rmtree(self.obs_dir)
             else:
                 # Check for files
                 # Check for (in this order): odf_dir, ODF files, MANIFEST
-                if os.path.exists(self._odf_dir):
+                if os.path.exists(self.odf_dir):
                     # odf_dir exists
-                    if len(os.listdir(self._odf_dir)) != 0:
+                    if len(os.listdir(self.odf_dir)) != 0:
                         # If files exist in odf_dir
                         manifest_exists = self._check_for_manifest()
                         if manifest_exists:
                             # If MANIFEST exists
-                            _logger.debug(f'Existing ODF directory {self._odf_dir} found ...')
-                            _logger.info(f'Data found in {self._odf_dir} not downloading again.')
+                            _logger.debug(f'Existing ODF directory {self.odf_dir} found ...')
+                            _logger.info(f'Data found in {self.odf_dir} not downloading again.')
                             call_download_data = False
                         else:
                             # If MANIFEST does not exist
-                            _logger.info(f'MANIFEST missing from {self._odf_dir}. Will download data.')
-                            shutil.rmtree(self._odf_dir)
+                            _logger.info(f'MANIFEST missing from {self.odf_dir}. Will download data.')
+                            shutil.rmtree(self.odf_dir)
                     else:
                         # If no files in odf_dir
-                        _logger.info(f'ODF files missing from {self._odf_dir}. Will download data.')
-                        shutil.rmtree(self._odf_dir)
+                        _logger.info(f'ODF files missing from {self.odf_dir}. Will download data.')
+                        shutil.rmtree(self.odf_dir)
                 else:
                     # If odf_dir does not exist
                     _logger.info(f'Existing ODF directory missing. Will download data.')
@@ -1464,7 +1410,7 @@ class ObsID(_Base):
 
             # Function for downloading XMM data files.
             dl_data(self._obsid,
-                    self._data_dir,
+                    self.obs_dir,
                     level          = 'ODF',
                     overwrite      = overwrite,
                     repo           = self.repo,
@@ -1472,15 +1418,15 @@ class ObsID(_Base):
                     encryption_key = encryption_key,
                     credentials_file = credentials_file)
             
-        _logger.info(f'Data directory: {self._data_dir}')
-        _logger.info(f'ObsID directory: {self._obs_dir}')
+        _logger.info(f'Data directory: {self.data_dir}')
+        _logger.info(f'ObsID directory: {self.obs_dir}')
         self._files['ODF'] = self._get_list_of_ODF_files()
 
         return
         
     def download_PPS_data(self,
                           repo: str = None,
-                          data_dir: str | Path  = None,
+                          data_dir: str = None,
                           overwrite: bool = False,
                           proprietary: bool = False,
                           credentials_file: str = None,
@@ -1516,7 +1462,7 @@ class ObsID(_Base):
             'Fornax' (if user is on Fornax),
             'SciServer' (if user is on SciServer).
             Defaults to 'ESA' ('XSA') or set by sas_config file.
-        data_dir : str | Path, optional
+        data_dir : str, optional
             Path to directory where the data will be downloaded. Automatically 
             creates directory 'data_dir/obsid'. 
             Default from sas_config file, or current working directory.
@@ -1576,10 +1522,12 @@ class ObsID(_Base):
         """
         
         # Set data_dir and sub dirs
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
 
-        self.repo = self._set_repo(repo)
+        if repo: 
+            self._set_repo(repo)
 
         if instname or \
            expflag or \
@@ -1602,7 +1550,7 @@ class ObsID(_Base):
         call_download_data = True
 
         _logger.debug(f'Changing into pps_dir.')
-        os.chdir(self._pps_dir)
+        os.chdir(self.pps_dir)
         _logger.info(f'Existing directory for PPS files for Obs ID {self._obsid} found ...')
         self._files['PPS'] = self._get_list_of_PPS_files()
         # Handle things differently if PPS_subset or filename for download
@@ -1637,13 +1585,13 @@ class ObsID(_Base):
             if overwrite:
                 # If obs_dir exists and overwrite = True then remove pps_dir.
                 _logger.debug(f'Changing into obs_dir.')
-                os.chdir(self._obs_dir)
-                _logger.info(f'Removing existing PPS directory {self._pps_dir} ...')
-                shutil.rmtree(self._pps_dir)
+                os.chdir(self.obs_dir)
+                _logger.info(f'Removing existing PPS directory {self.pps_dir} ...')
+                shutil.rmtree(self.pps_dir)
             else:
                 # Check for files
                 if len(self._files['PPS']) > 0:
-                    _logger.info(f'Data found in {self._pps_dir} not downloading again.')
+                    _logger.info(f'Data found in {self.pps_dir} not downloading again.')
                     call_download_data = False
 
         # No matter what, reset overwrite = False 
@@ -1655,7 +1603,7 @@ class ObsID(_Base):
             _logger.info(f'Will download PPS data for Obs ID {self._obsid}.')
             # Function for downloading XMM data files.
             dl_data(self._obsid,
-                    self._data_dir,
+                    self.obs_dir,
                     level          = 'PPS',
                     overwrite      = overwrite,
                     repo           = self.repo,
@@ -1673,8 +1621,8 @@ class ObsID(_Base):
                     filename     = filename,
                     **kwargs)
             
-        _logger.info(f'Data directory: {self._data_dir}')
-        _logger.info(f'ObsID directory: {self._obs_dir}')
+        _logger.info(f'Data directory: {self.data_dir}')
+        _logger.info(f'ObsID directory: {self.obs_dir}')
         self._files['PPS'] = self._get_list_of_PPS_files()
         self.parse_PPS_dir()
 
@@ -1704,7 +1652,7 @@ class ObsID(_Base):
             'Fornax' (if user is on Fornax),
             'SciServer' (if user is on SciServer).
             Defaults to 'ESA' ('XSA') or set by sas_config file.
-        data_dir : str | Path, optional
+        data_dir : str, optional
             Path to directory where the data will be downloaded. Automatically 
             creates directory 'data_dir/obsid'. 
             Default from sas_config file, or current working directory.
@@ -1733,22 +1681,23 @@ class ObsID(_Base):
         """
         
         # Set data_dir
-        self._set_data_dir(data_dir)
-
-        self.repo = self._set_repo(repo)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        if repo: 
+            self._set_repo(repo)
 
         # Checks if obs_dir exists and removes it.
 
-        if os.path.exists(self._obs_dir):
+        if os.path.exists(self.obs_dir):
             _logger.debug(f'Existing directory for {self._obsid} found ...')
-            _logger.info(f'Removing existing directory {self._obs_dir} ...')
-            shutil.rmtree(self._obs_dir)
+            _logger.info(f'Removing existing directory {self.obs_dir} ...')
+            shutil.rmtree(self.obs_dir)
 
         _logger.info(f'Will download ALL data for Obs ID {self._obsid}.')
 
         # Function for downloading XMM data files.
         dl_data(self._obsid,
-                self._data_dir,
+                self.obs_dir,
                 level          = 'ALL',
                 overwrite      = overwrite,
                 repo           = self.repo,
@@ -1757,10 +1706,10 @@ class ObsID(_Base):
                 credentials_file = credentials_file)
 
         # Makes sure all sub dirs are there
-        self._set_data_sub_dirs(create=True)
+        self._create_obs_sub_dirs()
             
-        _logger.info(f'Data directory: {self._data_dir}')
-        _logger.info(f'ObsID directory: {self._obs_dir}')
+        _logger.info(f'Data directory: {self.data_dir}')
+        _logger.info(f'ObsID directory: {self.obs_dir}')
         self._files['ODF'] = self._get_list_of_ODF_files()
         self._files['PPS'] = self._get_list_of_PPS_files()
 
@@ -1798,7 +1747,7 @@ class ObsID(_Base):
 
         MT = MyTask(taskname, inargs, 
                     logfilename = kwargs.get('logfilename', self._logfilename), 
-                    tasklogdir  = kwargs.get('tasklogdir', self._work_dir),
+                    tasklogdir  = kwargs.get('tasklogdir', self.work_dir),
                     output_to_terminal = kwargs.get('output_to_terminal', self._output_to_terminal), 
                     output_to_file     = kwargs.get('output_to_file', self._output_to_file),).run()
 
@@ -1856,9 +1805,9 @@ class ObsID(_Base):
         """
 
         # Change to work directory.
-        if os.getcwd() != self._work_dir:
-            os.chdir(self._work_dir)
-            _logger.debug(f'Changing to work_dir: {self._work_dir}')
+        if os.getcwd() != self.work_dir:
+            os.chdir(self.work_dir)
+            _logger.debug(f'Changing to work_dir: {self.work_dir}')
         
         if isinstance(ximagesize, numbers.Number):
             ximagesize = str(ximagesize)
@@ -2070,10 +2019,9 @@ class ObsID(_Base):
         # If no files in pps_dir, skip the rest
         if len(self._files['PPS']) == 0:
             _logger.info('No PPS files found in PPS directory.')
-            _logger.debug(f'pps_dir: {self._pps_dir}')
+            _logger.debug(f'pps_dir: {self.pps_dir}')
             return
 
-        # If the file is not present then the value is set to 'None'
         # Main Summary File
         summary_file = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])
         if summary_file:
@@ -2099,10 +2047,6 @@ class ObsID(_Base):
             self.calind_file = calind_file[0]
             _logger.info(f'Calibration index (CALIND) file found.')
             _logger.debug(f'calind_file: {self.calind_file}')
-            # Assume the user wants to use the CALIND file even if a ccf.cif file exists.
-            _logger.debug('Setting calind_file to environment variable "SAS_CCF".')
-            self._files['sas_ccf'] = self.calind_file
-            os.environ['SAS_CCF'] = self.calind_file
         else:
             _logger.info('No calibration index (CALIND) file found in PPS directory.')
 
@@ -2194,10 +2138,10 @@ class ObsID(_Base):
         _logger.debug('Running cifbuild.')
         MyTask('cifbuild',{'observationdate' : obs_date}).run()
 
-        _ = self._get_cal_ind()
+        _ = self._check_for_ccf_cif()
+        _logger.info('SAS_CCF = {0}'.format(self.ccf_cif))
 
-        os.environ['SAS_CCF'] = self._files['sas_ccf']
-        _logger.info('SAS_CCF = {0}'.format(self._files['sas_ccf']))
+        return
 
     def find_event_list_files(self, print_output: bool = True):
         """
@@ -2243,10 +2187,10 @@ class ObsID(_Base):
         """
         Function to remove all files and subdirectories from the obs_dir.
         """
-        if os.path.exists(self._obs_dir):
-            os.chdir(self._data_dir)
-            _logger.info(f'Removing existing directory {self._obs_dir} ...')
-            shutil.rmtree(self._obs_dir)
+        if os.path.exists(self.obs_dir):
+            os.chdir(self.data_dir)
+            _logger.info(f'Removing existing directory {self.obs_dir} ...')
+            shutil.rmtree(self.obs_dir)
 
         return
 
@@ -2254,10 +2198,10 @@ class ObsID(_Base):
         """
         Function to remove all files and subdirectories from the work_dir.
         """
-        if os.path.exists(self._work_dir):
-            _logger.info(f'Removing existing directory {self._work_dir} ...')
-            shutil.rmtree(self._work_dir)
-            os.mkdir(self._work_dir)
+        if os.path.exists(self.work_dir):
+            _logger.info(f'Removing existing directory {self.work_dir} ...')
+            shutil.rmtree(self.work_dir)
+            os.mkdir(self.work_dir)
 
         return
 
@@ -2268,13 +2212,13 @@ class ObsID(_Base):
         Will also make the obs_dir if it doesn't exist.
         """
 
-        if not os.path.exists(self._obs_dir):
-            _logger.info(f'Creating {self._obs_dir} ...')
-            os.mkdir(self._obs_dir)
+        if not os.path.exists(self.obs_dir):
+            _logger.info(f'Creating {self.obs_dir} ...')
+            os.mkdir(self.obs_dir)
 
-        if not os.path.exists(self._work_dir):
-            _logger.info(f'Creating {self._work_dir} ...')
-            os.mkdir(self._work_dir)
+        if not os.path.exists(self.work_dir):
+            _logger.info(f'Creating {self.work_dir} ...')
+            os.mkdir(self.work_dir)
         
         return
 
@@ -2287,8 +2231,8 @@ class ObsID(_Base):
         self._files['ODF'] = self._get_list_of_ODF_files()
         self._files['PPS'] = self._get_list_of_PPS_files()
         self._files['work'] = self._get_list_of_work_files()
-        _ = self._get_cal_ind()
-        _ = self._get_SUM_SAS()
+        _ = self._check_for_ccf_cif()
+        _ = self._check_for_SUM_SAS()
         self._find_event_list_files(print_output = self._output_to_terminal)
         self._find_rgs_spectra_files(print_output = self._output_to_terminal)
 
@@ -2339,32 +2283,27 @@ class ObsID(_Base):
         """
         Checks odf summary file for which instruments were active for that odf.
 
-        Assumes that 'sas_odf' already exists and contains the correct path.
-
-        Also assumes file name and path are stored in self._files['sas_odf'].
+        Assumes that self.sas_odf already exists and contains the correct path.
         """
 
         # Get information about the instruments.
         self.active_instruments = {}
         # If ODF summary file is present
-        if 'sas_odf' in self._files.keys():
-            if self._files['sas_odf'] is not None:
-                _logger.debug('Searching *SUM.SAS file for active instruments.')
-                summary_file = self._files['sas_odf']
-                with open(self._files['sas_odf']) as inf:
-                    lines = inf.readlines()
-                    for i,line in enumerate(lines):
-                        if '// Instrument Record' in line:
-                            active = lines[i+4][0]
-                            if active == 'N': active = False
-                            if active == 'Y': active = True
-                            self.active_instruments[lines[i+3][0:2]] = active
+        if os.path.exists(self.sas_odf):
+            _logger.debug('Searching *SUM.SAS file for active instruments.')
+            summary_file = self.sas_odf
+            with open(self.sas_odf) as inf:
+                lines = inf.readlines()
+                for i,line in enumerate(lines):
+                    if '// Instrument Record' in line:
+                        active = lines[i+4][0]
+                        if active == 'N': active = False
+                        if active == 'Y': active = True
+                        self.active_instruments[lines[i+3][0:2]] = active
         else: # Check PPS Summary File
             _logger.debug('Searching PPS Summary file for active instruments.')
-            summary_file = None
-            for filename in self._files['PPS']:
-                if re.search('.*OBX.*SUMMAR.*.HTM$',filename):
-                    summary_file = filename
+            file_list = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])
+            summary_file = file_list[0] if file_list else None
             if summary_file is not None:
                 with open(summary_file, "r", encoding="utf-8") as file:
                     html_content = file.readlines()
@@ -2422,7 +2361,7 @@ class ObsID(_Base):
             'set_env_variables.sh' in the work_dir.
         """
 
-        os.chdir(self._work_dir)
+        os.chdir(self.work_dir)
 
         SAS_ODF = os.environ.get('SAS_ODF')
         SAS_CCF = os.environ.get('SAS_CCF')
@@ -2477,12 +2416,12 @@ class ObsID(_Base):
         """
 
         # Make sure we are in the right place!
-        if os.path.isdir(self._work_dir):
-            os.chdir(self._work_dir)
+        if os.path.isdir(self.work_dir):
+            os.chdir(self.work_dir)
             _logger.debug('Changing into work_dir')
         else:
             print(f'The directory for the observation ID ({self._obsid}) does '\
-                  f'not seem to exist!\n    {self._obs_dir}')
+                  f'not seem to exist!\n    {self.obs_dir}')
             print('Has \'calibrate_odf\' been run?')
             raise IsADirectoryError(f'Obs ID directory for '\
                                     f'obsid = {self._obsid} not found!')
@@ -2616,7 +2555,7 @@ class ObsID(_Base):
                 print(f"Running {task} ..... \n")
             MyTask(task,inargs,
                    logfilename = logFile, 
-                   tasklogdir  = self._work_dir,
+                   tasklogdir  = self.work_dir,
                    output_to_terminal = self._output_to_terminal, 
                    output_to_file     = self._output_to_file).run() # <<<<< Execute SAS task
         else:
@@ -2624,8 +2563,7 @@ class ObsID(_Base):
             for k,v in out_message.items():
                 num_evtli = len(self._files[k])
                 if num_evtli > 0:
-                    out_note = f" > {num_evtli} {v} event list(s) found."
-                    _logger.info(out_note)
+                    _logger.info(f" > {num_evtli} {v} event list(s) found.")
                     for x in self._files[k]:
                         _logger.debug(f'{x}')
 
@@ -2668,8 +2606,8 @@ class ObsID(_Base):
         """
         
         # Run cifbuild and odfingest on the new data.
-        os.chdir(self._odf_dir)
-        _logger.info(f'Changed directory to {self._odf_dir}')
+        os.chdir(self.odf_dir)
+        _logger.info(f'Changed directory to {self.odf_dir}')
 
         # Checks that the MANIFEST file is there
         exists, MANIFEST = self._check_for_manifest(return_file_name=True)
@@ -2682,13 +2620,11 @@ class ObsID(_Base):
                                     'Incomplete number of ODF files.')
 
         # Now we start preparing the SAS_ODF and SAS_CCF
-        _logger.info(f'Setting SAS_ODF = {self._odf_dir}')
-        if self._output_to_terminal:
-            print(f'Setting SAS_ODF = {self._odf_dir}')
-        os.environ['SAS_ODF'] = self._odf_dir
+        _logger.info(f'Setting odf_dir = {self.odf_dir}')
+        self._odf_dir._set_environ_variable('SAS_ODF',force=True)
 
         # Change to working directory
-        os.chdir(self._work_dir)
+        os.chdir(self.work_dir)
 
         # Run cifbuild
         _logger.info(f'Running cifbuild with inputs: {cifbuild_opts} ...')
@@ -2696,7 +2632,7 @@ class ObsID(_Base):
             print(f'Running cifbuild with inputs: {cifbuild_opts} ...')
         MyTask('cifbuild',cifbuild_opts,
                logfilename = self._logfilename, 
-               tasklogdir  = self._work_dir,
+               tasklogdir  = self.work_dir,
                output_to_terminal = self._output_to_terminal, 
                output_to_file     = self._output_to_file).run()
         
@@ -2709,20 +2645,17 @@ class ObsID(_Base):
             raise FileNotFoundError('ccf.cif file not created.')
         
         # Sets SAS_CCF variable
-        fullccfcif = os.path.join(self._work_dir, 'ccf.cif')
-        _logger.info(f'Setting SAS_CCF = {fullccfcif}')
-        if self._output_to_terminal:
-            print(f'Setting SAS_CCF = {fullccfcif}')
-        os.environ['SAS_CCF'] = fullccfcif
-        self._files['sas_ccf'] = fullccfcif
+        self.ccf_cif = os.path.join(self.work_dir, 'ccf.cif')
+        self._ccf_cif._user_set = False
+        _logger.info(f'Setting SAS_CCF = {self.ccf_cif}')
 
         # Now run odfingest
-        _logger.info(f'Running odfingest with inputs: {odfingest_opts} ...')
+        _logger.debug(f'Running odfingest with inputs: {odfingest_opts} ...')
         if self._output_to_terminal:
             print(f'Running odfingest with inputs: {odfingest_opts} ...')
         MyTask('odfingest',odfingest_opts,
                logfilename = self._logfilename, 
-               tasklogdir  = self._work_dir,
+               tasklogdir  = self.work_dir,
                output_to_terminal = self._output_to_terminal, 
                output_to_file     = self._output_to_file).run()
 
@@ -2735,34 +2668,31 @@ class ObsID(_Base):
             raise FileNotFoundError('SUM.SAS file not created.')
         
         # Set the SAS_ODF to the SUM.SAS file
-        fullsumsas = os.path.join(self._work_dir, sumsas[0])
-        os.environ['SAS_ODF'] = fullsumsas
-        _logger.info(f'Setting SAS_ODF = {fullsumsas}')
-        if self._output_to_terminal:
-            print(f'Setting SAS_ODF = {fullsumsas}')
-        self._files['sas_odf'] = fullsumsas
+        self.sas_odf = os.path.join(self.work_dir, sumsas[0])
+        self._sas_odf._user_set = False
+        _logger.info(f'Setting SAS_ODF = {self.sas_odf}')
         
         # Check that the SUM.SAS file has the right PATH keyword
-        with open(self._files['sas_odf']) as inf:
+        with open(self.sas_odf) as inf:
             lines = inf.readlines()
             for line in lines:
                 if 'PATH' in line:
                     key, path = line.split()
-                    if os.path.abspath(path) != os.path.abspath(self._odf_dir):
+                    if os.path.abspath(path) != os.path.abspath(self.odf_dir):
                         _logger.error(f'SAS summary file PATH {path} '\
-                                          f'mismatches {self._odf_dir}')
+                                          f'mismatches {self.odf_dir}')
                         raise Exception(f'SAS summary file PATH {path} '\
-                                        f'mismatches {self._odf_dir}')
+                                        f'mismatches {self.odf_dir}')
                     else:
                         _logger.info(f'Summary file PATH keyword matches '\
-                                         f'{self._odf_dir}')
+                                         f'{self.odf_dir}')
 
         self.get_active_instruments()
 
         if self._output_to_terminal:
             print(f'''\n\n
-            SAS_CCF = {self._files['sas_ccf']}
-            SAS_ODF = {self._files['sas_odf']}
+            SAS_CCF = {self.ccf_cif}
+            SAS_ODF = {self.sas_odf}
             \n''')
 
         return
@@ -2784,7 +2714,7 @@ class _EPICPPSFile:
         self._local      = os.path.exists(filename)
         self._local_path = os.path.dirname(filename)
         self._filename   = os.path.basename(filename)
-        self._data_dir   = '/'.join(self._local_path.split("/")[:-2])
+        self.data_dir   = '/'.join(self._local_path.split("/")[:-2])
         self._parse_filename()
         self._aw3_path   = os.path.join('s3://nasa-heasarc/xmm/data/rev0/',self._obsid,'PPS')
 
@@ -2887,9 +2817,11 @@ class _EPICPPSFile:
         data_dir = kwargs.get('data_dir', None)
         repo     = kwargs.get('repo', None)
 
-        self.repo = self._set_repo(repo)
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
+        if repo: 
+            self._set_repo(repo)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
 
         filename = os.path.join(self._local_path,self._filename)
 
@@ -2907,7 +2839,7 @@ class _EPICPPSFile:
 
         # Function for downloading XMM data files.
         dl_data(self._obsid,
-                self._data_dir,
+                self.obs_dir,
                 level          = 'PPS',
                 overwrite      = False,
                 repo           = self._repo,
@@ -2991,7 +2923,7 @@ class PPSFiles(_Base):
     EPIC_Images : list
         A list of the EPIC FITS image files.
 
-    EPIC_Source_List : list
+    EPIC_Source_List : str
         The name of the EPIC source list file.
 
     EPIC_Light_Curves : list
@@ -3046,7 +2978,7 @@ class PPSFiles(_Base):
                        output_to_terminal = output_to_terminal,
                        output_to_file     = output_to_file)
 
-        self._pps_dir_exists = os.path.exists(self._pps_dir)
+        self._pps_dir_exists = os.path.exists(self.pps_dir)
         self._get_all_PPS_filenames()
 
         # --- Single Files ---
@@ -3092,10 +3024,10 @@ class PPSFiles(_Base):
 
         self._aw3_path   = os.path.join('s3://nasa-heasarc/xmm/data/rev0/',self._obsid,'PPS')
 
-        if not os.path.exists(self._work_dir):
-            os.makedirs(self._work_dir, exist_ok=True)
-        _logger.info(f'Changing to {self._work_dir}')
-        os.chdir(self._work_dir)
+        if not os.path.exists(self.work_dir):
+            os.makedirs(self.work_dir, exist_ok=True)
+        _logger.debug(f'Changing to {self.work_dir}')
+        os.chdir(self.work_dir)
 
     @property
     def Summary_File(self):
@@ -3192,6 +3124,15 @@ class PPSFiles(_Base):
 
         return filepath
     
+    def get_local_file_path(self,filename):
+
+        filepath = os.path.join(self.pps_dir,filename)
+
+        if not os.path.exists(filepath):
+            print(f'Warning: The file {filepath} does not exitst! \nTry downloading it.')
+
+        return filepath
+
     def Download_All_Files(self, **kwargs):
         """
         This handles preliminary setup for downloading PPS data files, then 
@@ -3213,20 +3154,22 @@ class PPSFiles(_Base):
         data_dir = kwargs.get('data_dir', None)
         repo     = kwargs.get('repo', None)
 
-        self.repo = self._set_repo(repo)
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
+        if repo: 
+            self._set_repo(repo)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
 
-        _logger.info(f'Changing to {self._obs_dir}')
-        os.chdir(self._obs_dir)
+        _logger.info(f'Changing to {self.obs_dir}')
+        os.chdir(self.obs_dir)
 
-        shutil.rmtree(self._pps_dir)
-        os.makedirs(self._pps_dir, exist_ok=True)
+        shutil.rmtree(self.pps_dir)
+        os.makedirs(self.pps_dir, exist_ok=True)
   
         _logger.info(f'Will download PPS data for Obs ID {self._obsid}.')
         # Function for downloading XMM data files.
         dl_data(self._obsid,
-                self._data_dir,
+                self.obs_dir,
                 level          = 'PPS',
                 overwrite      = False,
                 repo           = self.repo,
@@ -3235,8 +3178,8 @@ class PPSFiles(_Base):
                 encryption_key   = kwargs.get('encryption_key', None),
                 **kwargs)
 
-        _logger.info(f'Changing to {self._work_dir}')
-        os.chdir(self._work_dir)
+        _logger.info(f'Changing to {self.work_dir}')
+        os.chdir(self.work_dir)
             
         return
 
@@ -3308,11 +3251,13 @@ class PPSFiles(_Base):
         data_dir = kwargs.get('data_dir', None)
         repo     = kwargs.get('repo', None)
 
-        self.repo = self._set_repo(repo)
-        self._set_data_dir(data_dir)
-        self._set_data_sub_dirs(create=True)
-        _logger.info(f'Changing to {self._pps_dir}')
-        os.chdir(self._pps_dir)
+        if repo: 
+            self._set_repo(repo)
+        if data_dir:
+            self._data_dir._make_dir(data_dir)
+        self._create_obs_sub_dirs()
+        _logger.info(f'Changing to {self.pps_dir}')
+        os.chdir(self.pps_dir)
 
         if isinstance(files,str):
             files = [os.path.basename(files)]
@@ -3323,7 +3268,7 @@ class PPSFiles(_Base):
             for file in files:
                 os.remove(file)
 
-        current_files = [f for f in os.listdir(self._pps_dir)]
+        current_files = [f for f in os.listdir(self.pps_dir)]
 
         if len(current_files) > 0:
             files = list(set(files) - set(current_files))
@@ -3332,7 +3277,7 @@ class PPSFiles(_Base):
             _logger.info(f'Will download {len(files)} PPS files for Obs ID {self._obsid}.')
             # Function for downloading XMM data files.
             dl_data(self._obsid,
-                    self._data_dir,
+                    self.obs_dir,
                     level          = 'PPS',
                     overwrite      = False,
                     repo           = self.repo,
@@ -3345,8 +3290,192 @@ class PPSFiles(_Base):
         else:
             _logger.info(f'Requested files already present. Will not download again.')
 
-        _logger.info(f'Changing to {self._work_dir}')
-        os.chdir(self._work_dir)
+        _logger.info(f'Changing to {self.work_dir}')
+        os.chdir(self.work_dir)
+
+        return
+    
+    def show_PPS_filename_help(self, filename = None):
+
+        from textwrap import dedent
+
+        general_comment = dedent("""
+        PPS files have the following convention for their names:
+
+        POOOOOOOOOODDZEEETTTTTTSXXX.FFF
+
+        (Now with spaces to show the different parts.)
+
+        P OOOOOOOOOO DD Z EEE TTTTTT S XXX.FFF
+
+        P          : All PPS filenames start with a "P"
+        OOOOOOOOOO : 10 digit Obs ID
+        DD         : Instrument/Product Identifier
+        Z          : Exposure Flag
+        EEE        : Exposure Number
+        TTTTTT     : File/Product Type
+        S          : Data Subset Number/Character
+        XXX        : Source Number/Slew Step Number
+        FFF        : File Format
+
+        The Instrument/Product Identifier (`DD`) can take the values:
+
+        M1 : EPIC MOS 1 Camera
+        M2 : EPIC MOS 2 Camera
+        PN : EPIC PN Camera
+        EP : Combined EPIC Product
+        R1 : RGS 1 Camera
+        R2 : RGS 2 Camera
+        RG : Combined RGS Product
+        OM : Optical Monitor
+        CA : Catalogue Cross-Correlation File
+        OB : General Observation/Summary File
+
+        The Exposure Flag (`Z`) can take the values:
+
+        S : Scheduled Exposure
+        U : Unscheduled Exposure
+        X : File Not an Exposure (General File)
+
+        The File or Product Type (`TTTTTT`) can have a number of values. We will not 
+        list them all here (there are > 50!), but we will note a few important ones.
+
+        MIEVLI : EPIC MOS Event List
+        PIEVLI : EPIC PN Event List
+        IMAGE_ : EPIC Image File
+        EVENLI : RGS Event List
+        SRSPEC : RGS Spectra File
+        SUMMAR : Observation Summary File
+        ATTTSR : Spacecraft Attitude File
+        CALIND : Calibration Index File
+
+        The possible values for the data subset number or character (`S`) and 
+        the source number or slew number (`XXX`) depend on the PPS product. 
+
+        The files can be in the following formats:
+
+        FIT : FITS File
+        FTZ : Gzipped FITS File
+        HTM : HTML File
+        PNG : PNG File
+        PDF : PDF File
+        ASZ : Gzipped ASCII File
+        ASC : ASCII File
+        """)
+
+        if filename is None:
+            print(general_comment)
+            return
+        elif len(filename) != 31:
+            print(f'The file {filename} has no description.')
+            return
+
+        _obsid      = filename[1:11]   # OOOOOOOOOO
+        _inst_id    = filename[11:13]  # DD
+        _exp_flag   = filename[13:14]  # Z
+        _exp_num    = filename[14:17]  # EEE
+        _prod_type  = filename[17:23]  # TTTTTT
+        _subset_num = filename[23:24]  # S
+        _source_num = filename[24:27]  # XXX
+        _format     = filename[28:]    # FFF
+
+        if _format == 'FTZ':
+            prod_id = _prod_type + '_FIT'
+        else:
+            prod_id = _prod_type + _format
+
+        if _inst_id == 'M1' or \
+           _inst_id == 'M2' or \
+           _inst_id == 'PN' or \
+           _inst_id == 'EP':
+            prod_dict = self.PPS_Products.EPIC[prod_id]
+        elif _inst_id == 'R1' or \
+             _inst_id == 'R2' or \
+             _inst_id == 'RG':
+            prod_dict = self.PPS_Products.RGS[prod_id]
+        elif _inst_id == 'OM':
+            prod_dict = self.PPS_Products.OM[prod_id]
+        elif _inst_id == 'OB':
+            prod_dict = self.PPS_Products.OBS[prod_id]
+
+        inst_dict = {'M1' : 'MOS 1',
+                     'M2' : 'MOS 2',
+                     'PN' : 'PN',
+                     'EP' : 'Combined EPIC',
+                     'R1' : 'RGS 1',
+                     'R2' : 'RGS 2',
+                     'RG' : 'Combined RGS',
+                     'OM' : 'Optical Monitor',
+                     'CA' : 'Catalogue Cross-Correlation File',
+                     'OB' : 'General Observation File'}
+        file_dict = {'FIT' : 'FITS File',
+                     'FTZ' : 'Gzipped FITS File',
+                     'HTM' : 'HTML File',
+                     'PNG' : 'PNG File',
+                     'PDF' : 'PDF File',
+                     'ASZ' : 'Gzipped ASCII File',
+                     'ASC' : 'ASCII File',}
+
+        print(f'Filename: {filename}')
+        print(f'    Instrument : {inst_dict[_inst_id]}')
+        if _exp_flag == 'S':
+            print(f'    Exposure   : Scheduled')
+        elif _exp_flag == 'U':
+            print(f'    Exposure   : Unscheduled')
+        elif _exp_flag == 'X':
+            print(f'    Exposure   : N/A')
+        print(f'    Exposure # : {_exp_num}')
+        print(f'    File Type  : {file_dict[_format]}')
+        print(f'    Description: {prod_dict["Description"]}')
+
+        return
+    
+    def _show_class_help(self):
+
+        from textwrap import dedent
+
+        general_comment = dedent(f"""
+        The PPSFiles class retrieves the filenames of all PPS files associated 
+        with the Observation ID provided by the user. It then finds the names of 
+        the more important PPS files and stores them in class attributes.
+
+        Important individual filenames are stored in the following attributes:
+
+        - Summary_File
+            The name of the main PPS summary file in HTML format.
+        - Attitude_File
+            The name of the attitude (position and pointing) file.
+        - Calind_File
+            The name of the calibration index file (ccf.cif).
+        - EPIC_Source_List
+            The name of the file containing all sources identified by the EPIC 
+            cameras.
+
+        Important groups of filenames are stored in lists in the following attributes:
+
+        - EPIC_Event_Lists
+            The names of all event list files from the EPIC cameras.
+        - EPIC_Images
+            The names of all FITS image files from the EPIC cameras.
+        - EPIC_Light_Curves
+            The names of all background light curve files from the EPIC cameras.
+        - RGS_Event_Lists
+            The names of all event list files from the RGS cameras.
+        - RGS_Spectra
+            The names of all spectra files from the RGS cameras.
+        - All_Files
+            A list of all PPS files for this Obs ID.
+
+        The names of all of the most important files are combined into a single 
+        list.
+
+        - Core_Files
+            A list of the core PPS files.
+        
+        {self.obsid}. 
+        """)
+
+        print(general_comment)
 
         return
     
@@ -3374,12 +3503,12 @@ class PPSFiles(_Base):
         # Handle optional unscheduled event list
         unsch_path = None
         if unsch_ev:
-            unsch_path = os.path.join(self._pps_dir, unsch_ev[0])
+            unsch_path = os.path.join(self.pps_dir, unsch_ev[0])
 
         # Return the instantiated object
-        return _EPICPPSInst(os.path.join(self._pps_dir, evnt_lst[0]),
-                            os.path.join(self._pps_dir, image[0]),
-                            os.path.join(self._pps_dir, lght_crv[0]),
+        return _EPICPPSInst(os.path.join(self.pps_dir, evnt_lst[0]),
+                            os.path.join(self.pps_dir, image[0]),
+                            os.path.join(self.pps_dir, lght_crv[0]),
                             unsch_event_list=unsch_path,
                             inst=inst,
                             obsid=self._obsid)

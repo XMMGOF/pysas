@@ -23,6 +23,7 @@ Utility functions specific to SAS or pySAS.
 
 # Standard library imports
 import os, sys, subprocess, shutil, tarfile, gzip, time, platform
+from pathlib import Path
 import re, glob
 from shutil import copytree
 import json
@@ -44,7 +45,7 @@ from pysas import sas_cfg
 from pysas.logger import _logger
 
 def download_data(obsid: str,
-                  data_dir: str,
+                  obs_dir: str,
                   level: str = 'ODF',
                   repo: str  = 'esa',
                   overwrite: bool = True,
@@ -69,7 +70,7 @@ def download_data(obsid: str,
     Downloads, or copies, data from chosen repository. 
 
     Will silently overwrite any preexisting data files and remove any existing
-    pipeline products. Will create directory structure in 'data_dir' for odf.
+    pipeline products. Will create directory structure in 'obs_dir' for odf.
 
     Only the download_data functions in ObsID will check for preexisting files.
 
@@ -77,9 +78,9 @@ def download_data(obsid: str,
     ----------
     obsid : str
         Obs ID in string format.
-    data_dir : str
-        Path to directory where the data will be downloaded. Automatically 
-        creates directory data_dir/obsid. data_dir MUST exist.
+    obs_dir : str
+        Path to the observation directory where the data will be downloaded. 
+        Automatically creates any needed subdirectories. obs_dir MUST exist.
     level : str, optional
         Level of data products to download. Allowed values are 'ODF', 'PPS', or
         'ALL', by default 'ODF'.
@@ -154,23 +155,26 @@ def download_data(obsid: str,
 
     cwd = os.getcwd()
 
+    path_obj = Path(obs_dir)
+    data_dir = str(path_obj.parent)
+    os.chdir(data_dir)
+    _logger.debug(f'Changed to directory: {data_dir}')
+
     # Set directories for the observation, odf, and working
-    obs_dir = os.path.join(data_dir,obsid)
+    alt_obs_dir = os.path.join(data_dir,obsid)
     odf_dir = os.path.join(obs_dir,'ODF')
     pps_dir = os.path.join(obs_dir,'PPS')
+    _logger.debug(f'data_dir: {data_dir}')
     _logger.debug(f'obs_dir: {obs_dir}')
     _logger.debug(f'odf_dir: {odf_dir}')
     _logger.debug(f'pps_dir: {pps_dir}')
-    # work_dir_name = sas_cfg.get_setting('work_dir_name')
-    # work_dir = os.path.join(obs_dir,work_dir_name)
 
     # Checks if obs_dir exists. Removes it if overwrite=True.
     if os.path.exists(obs_dir) and overwrite:
         _logger.info(f'Removing existing directory {obs_dir} ...')
         shutil.rmtree(obs_dir)
     
-    # Creates subdirectory obsid to move or unpack observation files
-    # and makes subdirectories.
+    # Creates obs_dir to move or unpack observation files and makes subdirectories.
     if not os.path.exists(obs_dir):
         _logger.info(f'Creating observation directory {obs_dir} ...')
         os.mkdir(obs_dir)
@@ -257,8 +261,8 @@ def download_data(obsid: str,
                                             prop  = proprietary,
                                             credentials_file = credentials_file,
                                             **kwargs)
-                    if levl == 'ODF':    
-                        os.mkdir(odf_dir)
+                    if levl == 'ODF':
+                        os.makedirs(odf_dir, exist_ok=True)
                     # Check that the tar.gz file has been downloaded
                     odftar = glob.glob(obs_dir+f'/{obsid}'+'*')[0]
                     try:
@@ -326,7 +330,7 @@ def download_data(obsid: str,
                 download_location = data_dir
             
             # Copies data into personal storage space.
-            _logger.info(f'Requesting XMM-Newton Obs ID = {obsid} from the HEASARC {on_host}\n')
+            _logger.info(f'Requesting XMM-Newton Obs ID = {obsid} from the HEASARC {on_host}')
             _logger.info(f'Changed directory to {obs_dir}')
             os.chdir(obs_dir)
         
@@ -346,6 +350,17 @@ def download_data(obsid: str,
                     data_source = Heasarc.locate_data(tab, catalog_name='xmmmaster')
                     data_source[data_source_key] = data_source[data_source_key]+level
                     Heasarc.download_data(data_source,host=repo,location=download_location)
+                if alt_obs_dir != obs_dir:
+                    os.chdir(data_dir)
+                    for lvl in ['ODF','PPS']:
+                        arch_dir = os.path.join(alt_obs_dir,lvl)
+                        if os.path.exists(arch_dir):
+                            old_dir = Path(arch_dir)
+                            new_dir = os.path.join(obs_dir,lvl)
+                            if os.path.exists(new_dir):
+                                shutil.rmtree(new_dir)
+                            old_dir.rename(new_dir)
+                    os.chdir(obs_dir)
 
             if PPS_subset or filename:
                 # Only if PPS_subset = True or a single file name is passed in.
@@ -977,6 +992,10 @@ def get_region(shape,values,is_pixels):
 
     shape = shape.upper()
 
+    if not is_pixels:
+        for i,val in enumerate(values):
+            values[i] = parse_value(val,'deg')
+
     if shape == 'CIRCLE':
         # CIRCLE(xCenter,yCenter,radius)
         from regions import CircleSkyRegion, CirclePixelRegion
@@ -1072,4 +1091,17 @@ def get_region(shape,values,is_pixels):
             sky_region = PolygonSkyRegion(vertices = vertices)
 
     return sky_region
+
+def path_and_filename(value):
+
+    path_obj = Path(value)
+    path     = str(path_obj.parent)
+    filename = path_obj.name
+    if '.' not in filename:
+        filename = ''
+        path     = str(path_obj)
+    if path == '.':
+        path = ''
+
+    return path, filename
 

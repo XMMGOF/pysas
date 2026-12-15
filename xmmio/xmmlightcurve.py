@@ -44,7 +44,7 @@ from pysas.logger import (_logger,
                           _log_disable_terminal, 
                           _log_enable_file, 
                           _log_disable_file,)
-from .xmmfits import XMMFits
+from .xmmfiles import XMMFits
 
 class XMMLightCurve:
     """
