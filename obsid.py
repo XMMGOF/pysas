@@ -156,9 +156,11 @@ class _Base:
 
         if Exit:
             if 'SAS_ODF' in os.environ:
+                self._sas_odf = _gxfo('')
                 _logger.debug('Clearing previously set environment variable "SAS_ODF".')
                 del os.environ['SAS_ODF']
             if 'SAS_CCF' in os.environ:
+                self._ccf_cif = _gxfo('')
                 _logger.debug('Clearing previously set environment variable "SAS_CCF".')
                 del os.environ['SAS_CCF']
             return
@@ -221,6 +223,7 @@ class _Base:
     def _set_data_dir(self, value):
         self._data_dir._make_dir(value)
         self._set_obs_sub_dirs()
+        self._set_obsid()
         self._data_dir._user_set = True
     data_dir = property(_get_data_dir, _set_data_dir,
                 doc="""Path to the base data directory.""")
@@ -229,8 +232,9 @@ class _Base:
         return self._obs_dir._link
     def _set_obs_dir(self, value):
         self._obs_dir._make_dir(value)
-        self._obs_dir._user_set = True
         self._set_obs_sub_dirs(set_obs_dir=False)
+        self._set_obsid()
+        self._obs_dir._user_set = True
     obs_dir = property(_get_obs_dir, _set_obs_dir,
                        doc="""Path to the observation data directory,
                        by default 'data_dir/obsid'.""")
