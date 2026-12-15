@@ -350,7 +350,7 @@ def download_data(obsid: str,
                     data_source = Heasarc.locate_data(tab, catalog_name='xmmmaster')
                     data_source[data_source_key] = data_source[data_source_key]+level
                     Heasarc.download_data(data_source,host=repo,location=download_location)
-                if alt_obs_dir != obs_dir:
+                if Path(alt_obs_dir).resolve() != Path(obs_dir).resolve():
                     os.chdir(data_dir)
                     for lvl in ['ODF','PPS']:
                         arch_dir = os.path.join(alt_obs_dir,lvl)

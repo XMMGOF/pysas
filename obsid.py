@@ -171,7 +171,7 @@ class _Base:
         # ---------------------------------------------------------
         if has_odf:
             _logger.info(f'odf_dir found at {self.odf_dir}.')
-            self._odf_dir._set_environ_variable('SAS_ODF', force = True)
+            self._sas_odf._set_environ_variable('SAS_ODF', value = self.odf_dir, force = True)
             self._files['ODF'] = self._get_list_of_ODF_files()
             
         if has_pps:
@@ -220,6 +220,7 @@ class _Base:
         return self._data_dir._link
     def _set_data_dir(self, value):
         self._data_dir._make_dir(value)
+        self._set_obs_sub_dirs()
         self._data_dir._user_set = True
     data_dir = property(_get_data_dir, _set_data_dir,
                 doc="""Path to the base data directory.""")
