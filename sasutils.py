@@ -812,6 +812,15 @@ def load_json_from_package(filename: str):
     except Exception as e:
         print(f"Unexpected error: {e}")
     
+_products = load_json_from_package(os.path.join('_data','PPS_product_names.json'))
+
+PPS_Products = type('pps_products', (), {})()
+
+PPS_Products.EPIC = _products['EPIC_products']
+PPS_Products.RGS  = _products['RGS_products']
+PPS_Products.OBS  = _products['Obs_products']
+PPS_Products.OM   = _products['OM_products']
+
 def parse_odf_filename(filepath):
     """
     Separates the filename from the path and parses the ODF/SDF filename
@@ -944,6 +953,84 @@ def parse_odf_filename(filepath):
             parsed_info['SCIWIN'] = int(cc)
 
     return parsed_info
+
+def parse_pps_filename(filepath):
+    """
+    Separates the filename from the path and parses the PPS filename
+    according to the POOOOOOOOOODDZEEETTTTTTSXXX.FFF convention.
+
+    Parameters
+    ----------
+    filepath : str | Path
+        PPS filename (+path, optional)
+
+    Returns
+    -------
+    file_info : dict
+        Dictionary with information parsed from the filename.
+    """
+
+    # Separate filename from the path
+    path, filename = path_and_filename(filepath)
+
+    if len(filename) != 31:
+        raise ValueError(f"Filename '{filename}' does not match the expected PPS format (POOOOOOOOOODDZEEETTTTTTSXXX.FFF).")
+
+    file_info               = {}
+    file_info['filename']   = filename
+    file_info['path']       = path
+    file_info['obsid']      = filename[1:11]   # OOOOOOOOOO
+    file_info['inst_id']    = filename[11:13]  # DD
+    file_info['exp_flag']   = filename[13:14]  # Z
+    file_info['exp_num']    = filename[14:17]  # EEE
+    file_info['prod_type']  = filename[17:23]  # TTTTTT
+    file_info['subset_num'] = filename[23:24]  # S
+    file_info['source_num'] = filename[24:27]  # XXX
+    file_info['format']     = filename[28:]    # FFF
+
+    if file_info['format'] == 'FTZ':
+        prod_id = file_info['prod_type'] + '_FIT'
+    else:
+        prod_id = file_info['prod_type'] + file_info['format']
+
+    file_info['prod_dict'] = {}
+
+    if file_info['inst_id'] == 'M1' or \
+       file_info['inst_id'] == 'M2' or \
+       file_info['inst_id'] == 'PN' or \
+       file_info['inst_id'] == 'EP':
+        file_info['prod_dict'] = PPS_Products.EPIC[prod_id]
+    elif file_info['inst_id'] == 'R1' or \
+         file_info['inst_id'] == 'R2' or \
+         file_info['inst_id'] == 'RG':
+        file_info['prod_dict'] = PPS_Products.RGS[prod_id]
+    elif file_info['inst_id'] == 'OM':
+        file_info['prod_dict'] = PPS_Products.OM[prod_id]
+    elif file_info['inst_id'] == 'OB':
+        file_info['prod_dict'] = PPS_Products.OBS[prod_id]
+
+    inst_dict = {'M1' : 'MOS 1',
+                 'M2' : 'MOS 2',
+                 'PN' : 'PN',
+                 'EP' : 'Combined EPIC',
+                 'R1' : 'RGS 1',
+                 'R2' : 'RGS 2',
+                 'RG' : 'Combined RGS',
+                 'OM' : 'Optical Monitor',
+                 'CA' : 'Catalogue Cross-Correlation File',
+                 'OB' : 'General Observation File'}
+    file_dict = {'FIT' : 'FITS File',
+                 'FTZ' : 'Gzipped FITS File',
+                 'HTM' : 'HTML File',
+                 'PNG' : 'PNG File',
+                 'PDF' : 'PDF File',
+                 'ASZ' : 'Gzipped ASCII File',
+                 'ASC' : 'ASCII File',}
+
+    file_info['inst_desc'] = inst_dict[file_info['inst_id']]
+    file_info['file_format_desc'] = file_dict[file_info['format']]
+
+    return file_info
 
 def parse_value(value, default_units, equivalence=None):
     if hasattr(value, "to_astropy"):

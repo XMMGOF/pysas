@@ -270,12 +270,13 @@ class TaskLogger:
         
         self.ch.setFormatter(cformat)
 
+        self.set_verbosity()
+
     def __repr__(self):
         return f'{self.__class__.__name__}({self.taskname})'
 
-    def log(self, level, msg):
+    def set_verbosity(self, verbosity = None):
         """
-        A log message will be issued according to the logging level.
         The logging level is fixed for the log file but 
         on the console will depend on SAS_VERBOSITY.
         SAS_VERBOSITY can be set between 1 (min) and 10 (max).
@@ -290,24 +291,36 @@ class TaskLogger:
         ERROR      ->   verbosity  = 2, 3
         
         CRITICAL   ->   verbosity  = 1
+
+        Parameters
+        ----------
+        verbosity : str, optional
+            The verbosity level, by default '4'
         """
 
         v = os.getenv('SAS_VERBOSITY')
-        if v == None:
-            v = '4'
-        verbosity = int(v)
 
-        if   verbosity >= 8 and verbosity <= 10:
+        if verbosity: verbosity = int(verbosity)
+        if v: v = int(v)
+
+        verb = verbosity or v
+        if not verb: verb = 4
+
+        if   verb >= 8 and verb <= 10:
             self.ch.setLevel('DEBUG')
-        elif verbosity >= 6 and verbosity <= 7:
+        elif verb >= 6 and verb <= 7:
             self.ch.setLevel('INFO')
-        elif verbosity >= 4 and verbosity <= 5:
+        elif verb >= 4 and verb <= 5:
             self.ch.setLevel('WARNING')
-        elif verbosity >= 2 and verbosity <= 3:
+        elif verb >= 2 and verb <= 3:
             self.ch.setLevel('ERROR')
-        elif verbosity == 1:
+        elif verb == 1:
             self.ch.setLevel('CRITICAL')
-
+    
+    def log(self, level, msg):
+        """
+        A log message will be issued according to the logging level.
+        """
         nlevel = self.dictlevels[level.lower()]
         self.saslogger.log(nlevel, msg)
 

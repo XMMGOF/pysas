@@ -44,7 +44,8 @@ from astropy.utils.exceptions import AstropyWarning
 # Local application imports
 from pysas.sasutils import (parse_value, 
                             set_unit,
-                            get_region,)
+                            get_region,
+                            path_and_filename)
 from pysas.logger import (_logger, 
                           _log_enable_terminal, 
                           _log_disable_terminal, 
@@ -676,6 +677,69 @@ class XMMEventList(XMMFits):
             return mask
         else:
             return
+    
+    def write_to_file(self,outfilename=None,overwrite=True):
+
+        cwd = os.getcwd()
+
+        if not outfilename:
+            outfilename = f'{self.instrument}_{self.obsid}_events.fits'
+        else:
+            # Not needed at the moment, but leaving here for future possibilites
+            path, filename = path_and_filename(outfilename)
+
+        with fits.open(self.filename) as hdul:
+            ext_name = 'EVENTS'
+            new_data_hdu = fits.BinTableHDU(data=self.data.as_array(), name=ext_name)
+            new_data_hdu.header.update(self.data_header)
+            hdul[ext_name] = new_data_hdu
+            hdul['PRIMARY'].header.update(self.primary_header)
+
+            if self._gti:
+                ext_name = 'GTI00000'
+                starts   = []
+                stops    = []
+                for sgti in self._gti:
+                    start, stop = sgti
+                    starts.append(start)
+                    stops.append(stop)
+                tstart   = float(np.min(starts))
+                tstop    = float(np.max(stops))
+                ontime   = float(np.sum(np.array(stops) - np.array(starts)))
+                mjdref   = self.data_header['MJDREF']
+
+                # Create the FITS Columns
+                col_start = fits.Column(name='START', format='D', unit='s', array=starts)
+                col_stop  = fits.Column(name='STOP', format='D', unit='s', array=stops)
+
+                # Create the Binary Table HDU from the columns
+                coldefs = fits.ColDefs([col_start, col_stop])
+                gti_hdu = fits.BinTableHDU.from_columns(coldefs, name=ext_name)
+
+                # Add required header keywords and comments
+                header = gti_hdu.header
+                header.comments['TTYPE1'] = 'Start Time of GTI'
+                header.comments['TFORM1'] = 'data format of field: 8-byte DOUBLE'
+                header.comments['TUNIT1'] = 'physical unit of field'
+                header.comments['TTYPE2'] = 'End Time of GTI'
+                header.comments['TFORM2'] = 'data format of field: 8-byte DOUBLE'
+                header.comments['TUNIT2'] = 'physical unit of field'
+                header['ONTIME']   = (ontime, '[s] sum of all Good Time Intervals')
+                header['TSTART']   = (tstart, '[s] Lower bound of first GTI')
+                header['TSTOP']    = (tstop,  '[s] Upper bound of last GTI')
+                header['TIMEUNIT'] = ('s',    'All times in s unless specified otherwise')
+                header['TIMESYS']  = ('TT',   'XMM time will be TT (Terrestrial Time)')
+                header['MJDREF']   = (mjdref, '[d] 1998-01-01T00:00:00 (TT) expressed in MJD')
+                header['TIMEREF']  = ('LOCAL', 'Reference location of photon arrival times')
+                header['TASSIGN']  = ('SATELLITE', 'Location of time assignment')
+                header['TIMEZERO'] = (0.0,    '[s] Clock correction (if not zero)')
+                header['CLOCKAPP'] = (True,   'Clock correction applied')
+
+                # Append GTI to HDUL
+                hdul.append(gti_hdu)
+
+            # Write to a new file
+            hdul.writeto(outfilename, overwrite=overwrite)
     
     def _apply_mask_to_data(self,mask,add_hist=True):
         """

@@ -33,18 +33,17 @@ from astropy.io import fits
 # Local application imports
 from pysas import sas_cfg
 from pysas.init_sas import _initializesas
-from pysas.sasutils import download_data as dl_data
 from pysas.sastask import MyTask
-from pysas.sasutils import load_json_from_package
 from pysas.pysasplotutils import quick_image_plot as qip
 from pysas.pysasplotutils import quick_light_curve_plot as qlcp
-
 from pysas.xmmio.xmmfiles import _XMMFile
 _gxfo = _XMMFile._get_xmm_file_object
+from pysas.sasutils import download_data as dl_data
 from pysas.sasutils import (parse_value, 
                             set_unit,
                             get_region,
-                            path_and_filename,)
+                            path_and_filename,
+                            load_json_from_package,)
 
 from pysas.logger import (_logger, 
                           _log_enable_terminal, 
@@ -54,6 +53,64 @@ from pysas.logger import (_logger,
                           _log_set_level,)
 
 repo_opts = ['esa','xsa','heasarc','nasa','sciserver','fornax','aws']
+
+class _ObsIDFiles:
+
+    def __init__(self):
+
+        self._file_dict = {'ODF' : [], 
+                           'PPS' : [], 
+                           'work' : [], 
+                           'PNevt_list' : [], 
+                           'M1evt_list' : [], 
+                           'M2evt_list' : [], 
+                           'R1evt_list' : [], 
+                           'R2evt_list' : [], 
+                           'R1spectra' : [], 
+                           'R2spectra' : []}
+
+    def __repr__(self):
+        return self._file_dict
+    
+    @property
+    def MOS1_Event_Lists(self):
+        return self._file_dict['M1evt_list']
+
+    @property
+    def MOS2_Event_Lists(self):
+        return self._file_dict['M2evt_list']
+
+    @property
+    def PN_Event_Lists(self):
+        return self._file_dict['PNevt_list']
+
+    @property
+    def RGS1_Event_Lists(self):
+        return self._file_dict['R1evt_list']
+
+    @property
+    def RGS2_Event_Lists(self):
+        return self._file_dict['R2evt_list']
+
+    @property
+    def RGS1_Spectra(self):
+        return self._file_dict['R1spectra']
+
+    @property
+    def RGS2_Spectra(self):
+        return self._file_dict['R2spectra']
+
+    @property
+    def ODF(self):
+        return self._file_dict['ODF']
+
+    @property
+    def PPS(self):
+        return self._file_dict['PPS']
+
+    @property
+    def Work(self):
+        return self._file_dict['work']
 
 class _Base:
 
@@ -252,19 +309,6 @@ class _Base:
                 doc="""Path to the directory containing the ODF data products,
                 by default 'obs_dir/ODF'.""")
 
-    def _get_sas_odf(self):
-        return self._sas_odf._link
-    def _set_sas_odf(self, value):
-        path, filename = path_and_filename(value)
-        self._sas_odf._filename = filename
-        self._sas_odf._path     = path
-        if not filename:
-            self._sas_odf._make_dir()
-        self._sas_odf._set_environ_variable('SAS_ODF', force = True)
-        self._sas_odf._user_set = True
-    sas_odf = property(_get_sas_odf, _set_sas_odf,
-                doc="""Path to the *SUM.SAS file or the odf_dir.""")
-
     def _get_pps_dir(self):
         return self._pps_dir._link
     def _set_pps_dir(self, value):
@@ -288,6 +332,19 @@ class _Base:
     work_dir = property(_get_work_dir, _set_work_dir,
                 doc="""Path to the directory containing the SAS generated data 
                 products, by default 'obs_dir/work'.""")
+    
+    def _get_sas_odf(self):
+        return self._sas_odf._link
+    def _set_sas_odf(self, value):
+        path, filename = path_and_filename(value)
+        self._sas_odf._filename = filename
+        self._sas_odf._path     = path
+        if not filename:
+            self._sas_odf._make_dir()
+        self._sas_odf._set_environ_variable('SAS_ODF', force = True)
+        self._sas_odf._user_set = True
+    sas_odf = property(_get_sas_odf, _set_sas_odf,
+                doc="""Path to the *SUM.SAS file or the odf_dir.""")
     
     def _get_ccf_cif(self):
         return self._ccf_cif._link
@@ -323,7 +380,7 @@ class _Base:
         pattern_dict : dict
             PPS product type pattern dictionary.
         list_of_files : list | None, optional
-            List of files to search, by default will use self._files['PPS'].
+            List of files to search, by default will use self.files['PPS'].
 
         Returns
         -------
@@ -355,7 +412,7 @@ class _Base:
             use proper 're' operators for the 're' python package.
         list_of_files : list | None, optional
             A list of filenames to search, by default will use 
-            self._files['PPS'].
+            self.files['PPS'].
 
         Returns
         -------
@@ -550,6 +607,7 @@ class _Base:
             path, filename = path_and_filename(ccf_cif_file)
             self._ccf_cif._filename = filename
             self._ccf_cif._path     = path
+            self._ccf_cif._local    = True
             self._ccf_cif._set_environ_variable('SAS_CCF', force = True)
             return True
         else:
@@ -596,6 +654,7 @@ class _Base:
             path, filename = path_and_filename(sum_sas_file)
             self._sas_odf._filename = filename
             self._sas_odf._path     = path
+            self._sas_odf._local    = True
             self._sas_odf._set_environ_variable('SAS_ODF', force = True)
             return True
         else:
@@ -917,7 +976,7 @@ class _Base:
 
 class ObsID(_Base):
     """
-    Class for handling XMM data files for a single Obs ID.
+    Class for handling XMM data files for a single Observation ID (Obs ID).
 
     Parameters
     ----------
@@ -926,6 +985,31 @@ class ObsID(_Base):
     data_dir : str, optional
         Data directory. Defaults to the current directory or set by 
         sas_config file.
+
+    Attributes
+    ----------
+    obsid : str
+        The Obs ID for the current data.
+    data_dir : str
+        The top level directory for data from multiple Obs IDs.
+    obs_dir : str
+        The top level directory for data for a single Obs ID. By default, 
+        obs_dir = data_dir/obsid
+    odf_dir : str
+        The directory containing the ODF files for a single Obs ID. By default,
+        odf_dir = obs_dir/ODF
+    pps_dir : str
+        The directory containing the PPS files for a single Obs ID. By default,
+        pps_dir = obs_dir/PPS
+    work_dir : str
+        The directory containing the files generated by running SAS tasks on a 
+        single Obs ID. By default, work_dir = obs_dir/work
+    sas_odf : str
+        The path to the *SUM.SAS file created by running 'odfingest' on the ODF 
+        files for a single Obs ID. By default is located in the work_dir.
+    ccf_cif : str
+        The path to the calibration index file (ccf.cif) created by running 
+        'cifbuild' for a single Obs ID. By default is located in the work_dir.
     
     Other Parameters
     ----------------
@@ -2230,7 +2314,7 @@ class ObsID(_Base):
     def resolve_obs_dir(self):
         """
         Finds files in the obs_dir and stores paths and file names in 
-        self._files.
+        self.files.
         """
 
         self._files['ODF'] = self._get_list_of_ODF_files()
@@ -2291,6 +2375,8 @@ class ObsID(_Base):
         Assumes that self.sas_odf already exists and contains the correct path.
         """
 
+        read_file = False
+
         # Get information about the instruments.
         self.active_instruments = {}
         # If ODF summary file is present
@@ -2298,6 +2384,7 @@ class ObsID(_Base):
             _logger.debug('Searching *SUM.SAS file for active instruments.')
             summary_file = self.sas_odf
             with open(self.sas_odf) as inf:
+                read_file = True
                 lines = inf.readlines()
                 for i,line in enumerate(lines):
                     if '// Instrument Record' in line:
@@ -2309,8 +2396,9 @@ class ObsID(_Base):
             _logger.debug('Searching PPS Summary file for active instruments.')
             file_list = self.get_PPS_filenames_with_pattern(self._file_patterns['main_summary'])
             summary_file = file_list[0] if file_list else None
-            if summary_file is not None:
+            if summary_file is not None and os.path.exists(summary_file):
                 with open(summary_file, "r", encoding="utf-8") as file:
+                    read_file = True
                     html_content = file.readlines()
                 for line in html_content:
                     if re.search('<th class="string">Instrument</th><th class="flag">Active</th>',line):
@@ -2333,7 +2421,7 @@ class ObsID(_Base):
         true_list = ['M1', 'M2', 'R1', 'R2', 'PN', 'OM']
         diff = set(inst_list) ^ set(true_list)
         if len(diff) > 0: bad_sum_file = True
-        if bad_sum_file:
+        if bad_sum_file and read_file:
             _logger.error('Something is wrong with the summary file: {0}'.format(summary_file))
 
         return
@@ -2392,7 +2480,7 @@ class ObsID(_Base):
         This will check if output files are present for the selected SAS task.
         If they are, will not rerun that SAS task unless "rerun=True".
 
-        Lists of output files are stored in the dictionary self._files{}.
+        Lists of output files are stored in the dictionary self.files{}.
 
         SAS Tasks that it currently works for:
             --epproc
@@ -2797,7 +2885,7 @@ class _EPICPPSFile:
 
         return
     
-    def download(self, overwrite: bool = False, **kwargs):
+    def download(self, overwrite: bool = False):
         """
         This will download a single PPS file. If the PPS file is present then it 
         will not download the file again, unless overwrite=True. Calls 
@@ -2809,9 +2897,6 @@ class _EPICPPSFile:
             If True will force overwrite of data if obsid data already exists 
             in 'data_dir/obsid'. 
             Defaults to False.
-        **kwargs
-            Additional keyword arguments: 'data_dir', 'repo', 'proprietary', 
-            'credentials_file', 'encryption_key'
         
         Raises
         ------
@@ -2819,14 +2904,12 @@ class _EPICPPSFile:
             Download repository not recognized.
         """
 
-        data_dir = kwargs.get('data_dir', None)
-        repo     = kwargs.get('repo', None)
+        # data_dir = kwargs.get('data_dir', None)
+        # repo     = kwargs.get('repo', None)
 
-        if repo: 
-            self._set_repo(repo)
-        if data_dir:
-            self._data_dir._make_dir(data_dir)
-        self._create_obs_sub_dirs()
+        self._repo = sas_cfg.get_setting('repo')
+        _logger.debug(f'repo from config: {self._repo}')
+        os.makedirs(self._local_path, exist_ok=True)
 
         filename = os.path.join(self._local_path,self._filename)
 
@@ -2848,9 +2931,9 @@ class _EPICPPSFile:
                 level          = 'PPS',
                 overwrite      = False,
                 repo           = self._repo,
-                proprietary      = kwargs.get('proprietary', False),
-                credentials_file = kwargs.get('credentials_file', None),
-                encryption_key   = kwargs.get('encryption_key', None),
+                # proprietary      = kwargs.get('proprietary', False),
+                # credentials_file = kwargs.get('credentials_file', None),
+                # encryption_key   = kwargs.get('encryption_key', None),
                 PPS_subset   = True,
                 filename     = self._filename,)
 
@@ -2883,15 +2966,18 @@ class _EPICPPSInst:
     def __init__(self,event_list,
                  fits_image,
                  light_curve,
-                 unsch_event_list=None,
+                 unsch_event_list,
                  inst=None,
                  obsid=None):
 
         self._inst_id    = inst
         self._obsid      = obsid
-        self.Event_List  = _EPICPPSFile(event_list)
-        self.FITS_Image  = _EPICPPSFile(fits_image)
-        self.Light_Curve = _EPICPPSFile(light_curve)
+        if event_list:
+            self.Event_List  = _EPICPPSFile(event_list)
+        if fits_image:
+            self.FITS_Image  = _EPICPPSFile(fits_image)
+        if light_curve:
+            self.Light_Curve = _EPICPPSFile(light_curve)
         if unsch_event_list:
             self.Unscheduled_Event_List = _EPICPPSFile(unsch_event_list)
 
@@ -2915,40 +3001,51 @@ class PPSFiles(_Base):
     ----------
     Summary_File : str
         The name of the HTML summary file.
-
     Attitude_File : str
         The name of the attitude file.
-
     Calind_File : str
         The name of the calibration index file.
-
     EPIC_Event_Lists : list
         A list of the EPIC event list files.
-
     EPIC_Images : list
         A list of the EPIC FITS image files.
-
     EPIC_Source_List : str
         The name of the EPIC source list file.
-
     EPIC_Light_Curves : list
         A list of the EPIC light curve files.
-
     RGS_Event_Lists : list
         A list of the RGS event list files.
-
     RGS_Spectra : list
         A list of the RGS spectra files.
-
     Core_Files : list
         A list of the core PPS files.
-
     All_Files : list
         A list of all PPS files for this Obs ID.
-
     AWS_S3_Path : str
         The path to the PPS directory of the HEASARC's AWS S3 archive for this 
         Obs ID.
+    obsid : str
+        The Obs ID for the current data.
+    data_dir : str
+        The top level directory for data from multiple Obs IDs.
+    obs_dir : str
+        The top level directory for data for a single Obs ID. By default, 
+        obs_dir = data_dir/obsid.
+    odf_dir : str
+        The directory containing the ODF files for a single Obs ID. By default,
+        odf_dir = obs_dir/ODF.
+    pps_dir : str
+        The directory containing the PPS files for a single Obs ID. By default,
+        pps_dir = obs_dir/PPS.
+    work_dir : str
+        The directory containing the files generated by running SAS tasks on a 
+        single Obs ID. By default, work_dir = obs_dir/work.
+    sas_odf : str
+        The path to the *SUM.SAS file created by running 'odfingest' on the ODF 
+        files for a single Obs ID. By default is located in the work_dir.
+    ccf_cif : str
+        The path to the calibration index file (ccf.cif) created by running 
+        'cifbuild' for a single Obs ID. By default is located in the work_dir.
     
     Other Parameters
     ----------------
@@ -3504,19 +3601,32 @@ class PPSFiles(_Base):
         image    = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*8\d{{3}}\.FTZ$', list_of_files=self.EPIC_Images)
         lght_crv = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*\.FTZ$', list_of_files=self.EPIC_Light_Curves)
         unsch_ev = self.get_PPS_filenames_with_pattern(rf'^.*{inst}.*U\d{{3}}.*\.FTZ$', list_of_files=self.EPIC_Event_Lists)
-
-        # Handle optional unscheduled event list
-        unsch_path = None
+        
+        if evnt_lst:
+            evnt_lst = os.path.join(self.pps_dir, evnt_lst[0])
+        else:
+            evnt_lst = ''
+        if image:
+            image = os.path.join(self.pps_dir, image[0])
+        else:
+            image = ''
+        if lght_crv:
+            lght_crv = os.path.join(self.pps_dir, lght_crv[0])
+        else:
+            lght_crv = ''
         if unsch_ev:
-            unsch_path = os.path.join(self.pps_dir, unsch_ev[0])
+            unsch_ev = os.path.join(self.pps_dir, unsch_ev[0])
+        else:
+            unsch_ev = ''
+
+        # In the case where there is not a scheduled event list, but there is an 
+        # unscheduled event list
+        if unsch_ev and not evnt_lst:
+            evnt_lst = unsch_ev
+            unsch_ev = ''
 
         # Return the instantiated object
-        return _EPICPPSInst(os.path.join(self.pps_dir, evnt_lst[0]),
-                            os.path.join(self.pps_dir, image[0]),
-                            os.path.join(self.pps_dir, lght_crv[0]),
-                            unsch_event_list=unsch_path,
-                            inst=inst,
-                            obsid=self._obsid)
+        return _EPICPPSInst(evnt_lst,image,lght_crv,unsch_ev,inst=inst,obsid=self._obsid)
 
     def _get_single_file(self, method, arg, log_name):
         """

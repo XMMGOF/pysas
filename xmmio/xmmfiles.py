@@ -25,8 +25,9 @@
 # Contains classes for different files used by SAS and pySAS.
 
 # Standard library imports
-import os, warnings, re
+import os, warnings, re, glob
 import pathlib
+from urllib.parse import urlparse
 from pathlib import Path
 
 # Third party imports
@@ -41,10 +42,13 @@ from astropy.coordinates import SkyCoord
 from astropy.utils.exceptions import AstropyWarning
 
 # Local application imports
+from pysas import sas_cfg
 from pysas.sasutils import (parse_value, 
                             set_unit,
                             get_region,
-                            path_and_filename,)
+                            path_and_filename,
+                            parse_odf_filename,
+                            parse_pps_filename)
 from pysas.logger import (_logger, 
                           _log_enable_terminal, 
                           _log_disable_terminal, 
@@ -70,6 +74,7 @@ class _XMMFile:
 
         self._filename = filename
         self._path     = path
+        self._namepath = os.path.join(self._path,self._filename)
         self._local    = local
         self._obsid    = obsid
         self._odf      = odf
@@ -83,6 +88,23 @@ class _XMMFile:
             # Print warning about how these are protected files.
             pass
 
+        if self._pps:
+            self._pps_info = parse_pps_filename(self._namepath)
+            self._obsid    = self._pps_info['obsid']
+
+        if self._odf:
+            self._odf_info = parse_odf_filename(self._namepath)
+            self._obsid    = self._odf_info['OBS_ID']
+
+        if not self._path and (self._pps or self._odf):
+            data_dir = sas_cfg.get_setting('data_dir')
+            obs_dir  = os.path.join(data_dir, self._obsid)
+            files    = glob.glob(obs_dir+'/**/'+self._filename, recursive=True)
+            if len(files) > 0:
+                self._path, _ = path_and_filename(files[0])
+                self._namepath = os.path.join(self._path,self._filename)
+                self._local = True
+
         aw3_path_base = 's3://nasa-heasarc/xmm/data/rev0/'
 
         if self._odf:
@@ -91,9 +113,10 @@ class _XMMFile:
             aw3_path = os.path.join(aw3_path_base,self._obsid,'PPS')
         elif self._ccf:
             # Add modified aw3_path_base later
+            aw3_path = ''
             pass
         else:
-            aw3_path = None
+            aw3_path = ''
 
         self._aw3_path = aw3_path
 
@@ -117,15 +140,14 @@ class _XMMFile:
 
         to_cls['path'], to_cls['filename'] = path_and_filename(value)
 
-        # Check if AWS s3 bucket in path
-        if 's3://nasa-heasarc/xmm/' in to_cls['path']:
-            to_cls['local'] = False
+        # Check if local file
+        to_cls['local'] = _XMMFile._is_local(to_cls['path'])
 
-        # Check if filename matches PPS format. Grab Obs ID.
-        pattern = r'^P(\d{10})(?:M1|M2|PN|EP|R1|R2|RG|OM|CA|OB)'
-        match = re.match(pattern, to_cls['filename'])
-        if match:
-            to_cls['obsid'] = match.group(1)
+        # Check if filename matches ODF format.
+        to_cls['odf'] = _XMMFile._is_odf_file(to_cls['filename'])
+
+        # Check if filename matches PPS format.
+        to_cls['pps'] = _XMMFile._is_pps_file(to_cls['filename'])
 
         to_cls.update(kwargs)
 
@@ -209,6 +231,104 @@ class _XMMFile:
 
         return
 
+    @staticmethod
+    def _is_odf_file(filename):
+        """
+        Checks if a filename matches the ODF filename format:
+
+            RRRR_obsidentif_IIUEEECCMMF.ZZZ
+
+        Parameters
+        ----------
+        filename : str
+            Must be a filename with no path.
+
+        Returns
+        -------
+        bool
+            Whether the filename matches the ODF filename format.
+        """
+        # Define the regex pattern for RRRR_obsidentif_IIUEEECCMMF.ZZZ
+        # Breaking down the pattern:
+        # RRRR (4) _ PPPPPPOOLL (10) _ II (2) U (1) EEE (3) CC (2) MM (2) F (1) \. ZZZ (3)
+        pattern = r'^([A-Z0-9]{4})_([A-Z0-9]{10})_([A-Z0-9]{2})([A-Z0-9])([A-Z0-9]{3})([A-Z0-9]{2})([A-Z0-9]{2})([A-Z0-9])\.([A-Z0-9]{3})$'
+        match = re.match(pattern, filename.upper())
+        if match:
+            return True
+        else:
+            return False
+
+    @staticmethod
+    def _is_pps_file(filename):
+        """
+        Checks if a filename matches the PPS filename format:
+
+            POOOOOOOOOODDZEEETTTTTTSXXX.FFF
+
+        Parameters
+        ----------
+        filename : str
+            Must be a filename with no path.
+
+        Returns
+        -------
+        bool
+            Whether the filename matches the PPS filename format.
+        """
+
+        if len(filename) != 31:
+            return False
+
+        # Check if filename matches PPS format.
+        pattern = r'^P(?:\d{10})(?:M1|M2|PN|EP|R1|R2|RG|OM|CA|OB)(?:S|U|X)(?:.{13})\.(?:FIT|FTZ|HTM|PNG|PDF|ASZ|ASC)$'
+        match = re.match(pattern, filename)
+        if match:
+            return True
+        else:
+            return False
+
+    @staticmethod
+    def _is_local(path: str) -> bool:
+        """
+        Checks if a path is local.
+
+        Parameters
+        ----------
+        path : str
+            A path.
+
+        Returns
+        -------
+        bool
+            Whether the path is local.
+        """
+        parsed = urlparse(path)
+        # If no scheme or scheme is 'file', it may be local
+        if parsed.scheme in ('', 'file'):
+            return os.path.exists(parsed.path)  # check if it exists on disk
+        return False  # otherwise it's a remote URL
+
+    @staticmethod
+    def _is_path_to_AWS(path):
+        """
+        Checks if a path is an AWS HEASARC path.
+
+        Parameters
+        ----------
+        path : str
+            A path.
+
+        Returns
+        -------
+        bool
+            Whether the path is an AWS HEASARC path.
+        """
+
+        if 's3://nasa-heasarc/xmm/' in path:
+            return True
+        else:
+            return False
+
 class XMMFits:
     """
     A utility class for managing and extracting data from XMM-Newton FITS files.
@@ -216,35 +336,36 @@ class XMMFits:
     
     def __init__(self, filename):
 
-        self._remote  = False
         self._xmmhdul = None
 
-        if isinstance(filename, str):
-            if self._check_if_aws_s3(filename):
-                self._remote = True
-                # If the file is remote we have to keep 
-                # the path and name literal because pathlib
-                # will mess it up.
-                fits_file = filename
-            else:
-                fits_file = Path(filename)
-        elif isinstance(filename, fits.hdu.hdulist.HDUList):
-            fits_file = Path(filename.filename())
+        if isinstance(filename, fits.hdu.hdulist.HDUList):
             self._xmmhdul = filename
-        elif isinstance(filename, pathlib.PosixPath):
-            fits_file = filename
-        else:
-            if not os.path.exists(filename):
-                raise FileNotFoundError(f"File not found: {filename}")
+            filename = filename.filename()
+            
+        file_obj = _XMMFile._get_xmm_file_object(filename)
 
-        self._fits_file = fits_file
-        
-        if not self._remote and not os.path.exists(self.filename):
-            raise FileNotFoundError(f"File not found: {self._fits_file}")
+        self._filename = file_obj._filename
+        self._path     = file_obj._path
+        self._namepath = file_obj._namepath
+        self._local    = file_obj._local
+        self._obsid    = file_obj._obsid
+        self._aw3_path = file_obj._aw3_path
+
+        if file_obj._pps:
+            self._pps_info = file_obj._pps_info
+
+        if file_obj._odf:
+            self._odf_info = file_obj._odf_info
+
+        if not self._local and not self._path:
+            _logger.warning(f'The file {self._namepath} not found locally.')
+            _logger.info(f'Will check if the file can be accessed through AWS.')
+            if self._aw3_path:
+                self._namepath = os.path.join(self._aw3_path,self._filename)
 
         try:
             if self._xmmhdul is None:
-                self._xmmhdul = fits.open(self._fits_file, 
+                self._xmmhdul = fits.open(self._namepath, 
                                           use_fsspec=True, 
                                           fsspec_kwargs={"anon": True})
         except Exception as e:
@@ -252,57 +373,56 @@ class XMMFits:
 
         self._telescope     = None
         self._instrument    = None
-        self._obs_id        = None
         self._exposure_time = None
         self._data          = None
             
         # Verify it's actually an XMM file upon initialization
         self._telescope = self.get_keyword('TELESCOP', ext=0)
         if self._telescope != 'XMM':
-            print(f"Warning: TELESCOP keyword is '{self._telescope}', expected 'XMM'.")
+            _logger.warning(f"Warning: TELESCOP keyword is '{self._telescope}', expected 'XMM'.")
+        
+        self._primary_head  = self.get_header()
+        self._instrument    = self.get_keyword('INSTRUME', ext=0)
+        self._obsid        = self.get_keyword('OBS_ID', ext=0)
+        keyword = 'ONTIME'
+        if not self.has_keyword(keyword, ext=1): keyword = 'EXPOSURE'
+        et = self.get_keyword(keyword, ext=1, default=0.0)
+        self._exposure_time = set_unit(et,'s')
+        ext = ''
+        ext_names = ['EVENTS','RATE','COUNTS','SPECTRUM','SPECRESP',
+                     'BADPIX','STDGTI','ATTHK','CALINDEX','MATRIX',
+                     'EBOUNDS','SRCLIST',
+                    ]
+        for extnm in ext_names:
+            if extnm in self._xmmhdul:
+                ext = extnm
+                break
+        if ext:
+            self._data      = self.get_data(ext=ext)
+            self._data_head = self.get_header(ext=ext)
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore', AstropyWarning)
+                if ext == 'EVENTS':
+                    _wcs = WCS(self._data_head, keysel=['pixel'])
+                    _wcs.pixel_shape = None
+                    _wcs.pixel_bounds = None
+                    self._wcs = _wcs.celestial
+                    self._wcs.pixel_shape = (51840, 51840)
+                else:
+                    self._wcs = WCS(self._data_head)
         else:
-            self._primary_head  = self.get_header()
-            self._instrument    = self.get_keyword('INSTRUME', ext=0)
-            self._obs_id        = self.get_keyword('OBS_ID', ext=0)
-            keyword = 'ONTIME'
-            if not self.has_keyword(keyword, ext=1): keyword = 'EXPOSURE'
-            et = self.get_keyword(keyword, ext=1, default=0.0)
-            self._exposure_time = set_unit(et,'s')
-            ext = ''
-            ext_names = ['EVENTS','RATE','COUNTS','SPECTRUM','SPECRESP',
-                         'BADPIX','STDGTI','ATTHK','CALINDEX','MATRIX',
-                         'EBOUNDS','SRCLIST',
-                         ]
-            for extnm in ext_names:
-                if extnm in self._xmmhdul:
-                    ext = extnm
-                    break
-            if ext:
-                self._data      = self.get_data(ext=ext)
-                self._data_head = self.get_header(ext=ext)
+            try:
+                self._data = self.get_data(ext=0)
+            except:
+                self._data = None
+            if self._data is not None:
+                self._data_head = self.get_header(ext=0)
                 with warnings.catch_warnings():
                     warnings.simplefilter('ignore', AstropyWarning)
-                    if ext == 'EVENTS':
-                        _wcs = WCS(self._data_head, keysel=['pixel'])
-                        _wcs.pixel_shape = None
-                        _wcs.pixel_bounds = None
-                        self._wcs = _wcs.celestial
-                        self._wcs.pixel_shape = (51840, 51840)
-                    else:
-                        self._wcs = WCS(self._data_head)
+                    self._wcs   = WCS(self._data_head)
             else:
-                try:
-                    self._data = self.get_data(ext=0)
-                except:
-                    self._data = None
-                if self._data is not None:
-                    self._data_head = self.get_header(ext=0)
-                    with warnings.catch_warnings():
-                        warnings.simplefilter('ignore', AstropyWarning)
-                        self._wcs   = WCS(self._data_head)
-                else:
-                    self._data_head = None
-                    self._wcs = None
+                self._data_head = None
+                self._wcs = None
 
     # ---------------------------------------------------------
     # Properties (Quick access to common XMM metadata)
@@ -318,9 +438,9 @@ class XMMFits:
         return self._instrument
 
     @property
-    def obs_id(self):
+    def obsid(self):
         """Returns the Observation ID."""
-        return self._obs_id
+        return self._obsid
         
     @property
     def exposure_time(self):
@@ -330,35 +450,13 @@ class XMMFits:
     @property
     def filename(self):
         """Returns the filename (and path if included)."""
-        if isinstance(self._fits_file, str):
-            return self._fits_file
-        else:
-            return str(self._fits_file)
-
-    @property
-    def _filepath(self):
-        """Returns the file path."""
-        if isinstance(self._fits_file, str):
-            return os.path.dirname(self._fits_file)
-        else:
-            return self._fits_file.parent
-
-    @property
-    def _filename(self):
-        """Returns *just* the filename (no path)."""
-        if isinstance(self._fits_file, str):
-            return os.path.basename(self._fits_file)
-        else:
-            return self._fits_file.name
+        return self._namepath
 
     @property
     def _extension(self):
         """Returns the file extension."""
-        if isinstance(self._fits_file, str):
-            _, extension = os.path.splitext(self._fits_file)
-            return extension
-        else:
-            return self._fits_file.suffix
+        _, extension = os.path.splitext(self._namepath)
+        return extension
 
     @property
     def primary_header(self):
@@ -378,10 +476,17 @@ class XMMFits:
 
     @property
     def file_handle(self):
-        self._xmmhdul = fits.open(self._fits_file, 
-                                          use_fsspec=True, 
-                                          fsspec_kwargs={"anon": True})
+        self._xmmhdul = fits.open(self._namepath, 
+                                  use_fsspec=True, 
+                                  fsspec_kwargs={"anon": True})
         return self._xmmhdul
+
+    @property
+    def _link(self):
+        if self._local:
+            return os.path.join(self._path,self._filename)
+        elif self._aw3_path:
+            return os.path.join(self._aw3_path,self._filename)
     
     # ---------------------------------------------------------
     # Header Methods
@@ -391,30 +496,30 @@ class XMMFits:
         Checks if a keyword exists in the header of a specific extension.
         'ext' can be an integer (0 for primary) or a string (e.g., 'EVENTS').
         """
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             try:
                 header = hdul[ext].header
                 return keyword in header
             except KeyError:
-                raise KeyError(f"Extension '{ext}' not found in the FITS file.")
+                _logger.error(f"Extension '{ext}' not found in the FITS file.")
 
     def get_keyword(self, keyword, ext=0, default=None):
         """
         Retrieves the value of a header keyword. 
         Returns 'default' if the keyword doesn't exist.
         """
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             try:
                 header = hdul[ext].header
                 return header.get(keyword, default)
             except KeyError:
-                raise KeyError(f"Extension '{ext}' not found in the FITS file.")
+                _logger.error(f"Extension '{ext}' not found in the FITS file.")
 
     def get_header(self, ext=0):
         """
         Returns the entire header for a given extension as an astropy Header object.
         """
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             return hdul[ext].header.copy()
 
     # ---------------------------------------------------------
@@ -425,7 +530,7 @@ class XMMFits:
         """
         Extracts data by default from the first extension.
         """
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             data = hdul[ext].data
             if data is None:
                 raise ValueError(f"No data found in extension {ext}.")
@@ -440,12 +545,12 @@ class XMMFits:
         Shortcut to extract a single column of data (e.g., 'TIME', 'PI', 'RAWX') 
         as a numpy array.
         """
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             try:
                 data = hdul[ext].data
                 return np.array(data[col_name])
             except KeyError:
-                raise KeyError(f"Column '{col_name}' not found in extension '{ext}'.")
+                _logger.error(f"Column '{col_name}' not found in extension '{ext}'.")
 
     # ---------------------------------------------------------
     # Utility Methods
@@ -454,14 +559,14 @@ class XMMFits:
         """Prints a summary of the FITS file extensions and properties."""
         print(f"--- XMM FITS Info: {self._filename} ---")
         print(f"Instrument : {self.instrument}")
-        print(f"Obs ID     : {self.obs_id}")
+        print(f"Obs ID     : {self.obsid}")
         print("-" * 40)
         # astropy has a built-in info method that prints HDU structure
-        with fits.open(self._fits_file,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
+        with fits.open(self._namepath,use_fsspec=True,fsspec_kwargs={"anon": True}) as hdul:
             hdul.info()
 
-    def _check_if_aws_s3(self,filename):
-        return filename[:32] == 's3://nasa-heasarc/xmm/data/rev0/'
+    def _check_if_aws_s3(self,value):
+        return 's3://nasa-heasarc/xmm/data/rev0/' in value[:32]
 
 
 class XMMSourceList(XMMFits):

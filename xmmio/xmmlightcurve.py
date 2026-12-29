@@ -216,6 +216,14 @@ class XMMLightCurve:
 
         # GTI masking computation
         self._gti_mask = self._compute_gti_mask()
+
+        data_header = kwargs.get('data_header', None)
+        primary_header  = kwargs.get('primary_header', None)
+
+        if data_header:
+            self.data_header = data_header
+        if primary_header:
+            self.primary_header = primary_header
         
     # --- Properties (Read-only to prevent accidental corruption) ---
     @property
@@ -366,6 +374,8 @@ class XMMLightCurve:
         """
         lcfits = XMMFits(fits_file)
         data   = lcfits._data
+        data_header    = lcfits.data_header
+        primary_header = lcfits.primary_header
         if datahdu != 1:
             data = lcfits.get_data(ext=datahdu)
         table = Table(data)
@@ -406,7 +416,9 @@ class XMMLightCurve:
                   'err'   : error, 
                   'instr' : lcfits.instrument,
                   'tstart': lcfits.get_keyword('TSTART', ext=1),
-                  'tstop' : lcfits.get_keyword('TSTOP', ext=1)}
+                  'tstop' : lcfits.get_keyword('TSTOP', ext=1),
+                  'data_header'    : data_header,
+                  'primary_header' : primary_header,}
         
         if counts.unit == u.count:
             to_cls['counts'] = counts
